@@ -1,0 +1,106 @@
+--- a/net/minecraft/world/entity/EntityFluidInteraction.java
++++ b/net/minecraft/world/entity/EntityFluidInteraction.java
+@@ -37,17 +_,39 @@
+     public boolean update(final Entity entity, final boolean ignoreCurrent) {
+         this.fluidTrackers.removeIf(EntityFluidInteraction.Tracker::reset);
+         this.currentAccumulators.values().forEach(EntityFluidInteraction.CurrentAccumulator::reset);
++        // Canvas start - reduce collision allocations
++        final double minX, minY, minZ, maxX, maxY, maxZ;
++        if (entity.getVehicle() == null && entity.canvas$hasDefaultBoxes()) {
++            // Entity#getFluidInteractionBox without a vehicle: getBoundingBox().deflate(0.001), whose corners the AABB constructor orders
++            final AABB bb = entity.getBoundingBox();
++            minX = Math.min(bb.minX + 0.001, bb.maxX - 0.001);
++            minY = Math.min(bb.minY + 0.001, bb.maxY - 0.001);
++            minZ = Math.min(bb.minZ + 0.001, bb.maxZ - 0.001);
++            maxX = Math.max(bb.minX + 0.001, bb.maxX - 0.001);
++            maxY = Math.max(bb.minY + 0.001, bb.maxY - 0.001);
++            maxZ = Math.max(bb.minZ + 0.001, bb.maxZ - 0.001);
++        } else {
++        // Canvas end - reduce collision allocations
+         AABB box = entity.getFluidInteractionBox();
+         if (box == null) {
+             return false;
+         }
++        // Canvas start - reduce collision allocations
++            minX = box.minX;
++            minY = box.minY;
++            minZ = box.minZ;
++            maxX = box.maxX;
++            maxY = box.maxY;
++            maxZ = box.maxZ;
++        }
++        // Canvas end - reduce collision allocations
+ 
+-        int x0 = Mth.floor(box.minX);
+-        int y0 = Mth.floor(box.minY);
+-        int z0 = Mth.floor(box.minZ);
+-        int x1 = Mth.ceil(box.maxX) - 1;
+-        int y1 = Mth.ceil(box.maxY) - 1;
+-        int z1 = Mth.ceil(box.maxZ) - 1;
++        int x0 = Mth.floor(minX); // Canvas - reduce collision allocations
++        int y0 = Mth.floor(minY); // Canvas - reduce collision allocations
++        int z0 = Mth.floor(minZ); // Canvas - reduce collision allocations
++        int x1 = Mth.ceil(maxX) - 1; // Canvas - reduce collision allocations
++        int y1 = Mth.ceil(maxY) - 1; // Canvas - reduce collision allocations
++        int z1 = Mth.ceil(maxZ) - 1; // Canvas - reduce collision allocations
+         if (!hasFluidAndLoaded(entity.level(), x0 - 1, y0, z0 - 1, x1 + 1, y1, z1 + 1)) {
+             return false;
+         }
+@@ -70,7 +_,7 @@
+                     if (!fluidState.isEmpty()) {
+                         double fluidBottom = mutablePos.getY();
+                         double fluidTop = fluidBottom + fluidState.getHeight(level, mutablePos);
+-                        if (!(fluidTop < box.minY)) {
++                        if (!(fluidTop < minY)) { // Canvas - reduce collision allocations
+                             Holder<Fluid> fluidType = fluidState.typeHolder();
+                             if (fluidType != lastFluidType) {
+                                 lastFluidType = fluidType;
+@@ -173,7 +_,8 @@
+     public double getFluidHeight(final TagKey<Fluid> fluid) {
+         double height = 0.0;
+ 
+-        for (EntityFluidInteraction.Tracker tracker : this.fluidTrackers) {
++        for (int i = 0, size = this.fluidTrackers.size(); i < size; i++) { // Canvas - reduce collision allocations
++            EntityFluidInteraction.Tracker tracker = this.fluidTrackers.get(i); // Canvas - reduce collision allocations
+             if (tracker.height > height && tracker.fluidType.is(fluid)) {
+                 height = tracker.height;
+             }
+@@ -198,27 +_,32 @@
+ 
+     private static class CurrentAccumulator {
+         private double height;
+-        private Vec3 accumulatedCurrent = Vec3.ZERO;
++        private double currentX, currentY, currentZ; // Canvas - reduce collision allocations - instead of a new vector per accumulated flow
+         private int currentCount;
+ 
+         public void reset() {
+             this.height = 0.0;
+-            this.accumulatedCurrent = Vec3.ZERO;
++            this.currentX = this.currentY = this.currentZ = 0.0; // Canvas - reduce collision allocations
+             this.currentCount = 0;
+         }
+ 
+         public void accumulate(final Vec3 flow) {
+-            this.accumulatedCurrent = this.accumulatedCurrent.add(flow);
++            // Canvas start - reduce collision allocations - Vec3#add
++            this.currentX = this.currentX + flow.x;
++            this.currentY = this.currentY + flow.y;
++            this.currentZ = this.currentZ + flow.z;
++            // Canvas end - reduce collision allocations
+             this.currentCount++;
+         }
+ 
+         public void applyTo(final Entity entity, final double scale) {
+-            if (this.currentCount != 0 && !(this.accumulatedCurrent.lengthSqr() < 1.0E-5F)) {
++            if (this.currentCount != 0 && !(this.currentX * this.currentX + this.currentY * this.currentY + this.currentZ * this.currentZ < 1.0E-5F)) { // Canvas - reduce collision allocations - Vec3#lengthSqr
++                final Vec3 accumulatedCurrent = new Vec3(this.currentX, this.currentY, this.currentZ); // Canvas - reduce collision allocations
+                 Vec3 impulse;
+                 if (!(entity instanceof Player)) {
+-                    impulse = this.accumulatedCurrent.normalize();
++                    impulse = accumulatedCurrent.normalize(); // Canvas - reduce collision allocations
+                 } else {
+-                    impulse = this.accumulatedCurrent.scale(1.0 / this.currentCount);
++                    impulse = accumulatedCurrent.scale(1.0 / this.currentCount); // Canvas - reduce collision allocations
+                 }
+ 
+                 Vec3 oldMovement = entity.getDeltaMovement();

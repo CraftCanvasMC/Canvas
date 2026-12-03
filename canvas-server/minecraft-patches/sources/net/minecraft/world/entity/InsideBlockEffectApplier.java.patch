@@ -1,6 +1,6 @@
 --- a/net/minecraft/world/entity/InsideBlockEffectApplier.java
 +++ b/net/minecraft/world/entity/InsideBlockEffectApplier.java
-@@ -30,20 +_,27 @@
+@@ -30,20 +_,30 @@
      void runAfter(InsideBlockEffectType type, Consumer<Entity> effect);
  
      class StepBasedCollector implements InsideBlockEffectApplier {
@@ -18,7 +18,10 @@
 -        );
 -        private final List<Consumer<Entity>> finalEffects = new ArrayList<>();
 +
-+        private final Consumer<Entity>[] effectsInStep = new Consumer[APPLY_ORDER.length];
++        // Canvas start - reduce collision allocations - the position of the last effect of each type in the step
++        private final long[] positionsInStep = new long[APPLY_ORDER.length];
++        private int typesInStep;
++        // Canvas end - reduce collision allocations
 +        private final it.unimi.dsi.fastutil.objects.ObjectArrayList<Consumer<Entity>>[] beforeEffectsInStep = new it.unimi.dsi.fastutil.objects.ObjectArrayList[APPLY_ORDER.length];
 +        private final it.unimi.dsi.fastutil.objects.ObjectArrayList<Consumer<Entity>>[] afterEffectsInStep = new it.unimi.dsi.fastutil.objects.ObjectArrayList[APPLY_ORDER.length];
 +
@@ -39,7 +42,7 @@
              if (this.lastStep != step) {
                  this.lastStep = step;
                  this.flushStep();
-@@ -53,46 +_,83 @@
+@@ -53,54 +_,102 @@
          public void applyAndClear(final Entity entity) {
              this.flushStep();
  
@@ -100,7 +103,6 @@
 -                this.finalEffects.addAll(afterEffects);
 -                afterEffects.clear();
 +            final int len = APPLY_ORDER.length;
-+            final Consumer<Entity>[] effectArr = this.effectsInStep;
 +            final List<Consumer<Entity>> finalList = this.finalEffects;
 +
 +            for (int i = 0; i < len; i++) {
@@ -110,10 +112,8 @@
 +                    beforeList.clear();
 +                }
 +
-+                Consumer<Entity> effect = effectArr[i];
-+                if (effect != null) {
-+                    finalList.add(effect);
-+                    effectArr[i] = null;
++                if ((this.typesInStep & (1 << i)) != 0) { // Canvas - reduce collision allocations
++                    finalList.add(this.recorded(i)); // Canvas - reduce collision allocations
 +                }
 +
 +                List<Consumer<Entity>> afterList = this.afterEffectsInStep[i];
@@ -122,12 +122,16 @@
 +                    afterList.clear();
 +                }
              }
++            this.typesInStep = 0; // Canvas - reduce collision allocations
          }
  
          @Override
          public void apply(final InsideBlockEffectType type) {
 -            this.effectsInStep.put(type, recorded(type)); // Paper - track position inside effect was triggered on
-+            effectsInStep[type.ordinal()] = recorded(type);
++            // Canvas start - reduce collision allocations - only the last effect of a type in a step is kept, so it is created when the step is flushed
++            this.positionsInStep[type.ordinal()] = java.util.Objects.requireNonNull(this.currentBlockPos, "Cannot record effect without a current block position set").asLong();
++            this.typesInStep |= 1 << type.ordinal();
++            // Canvas end - reduce collision allocations
          }
  
          @Override
@@ -143,6 +147,26 @@
          }
  
          // Paper start - track position inside effect was triggered on
+         private net.minecraft.core.@org.jspecify.annotations.Nullable BlockPos currentBlockPos = null;
+ 
+-        private Consumer<Entity> recorded(final InsideBlockEffectType type) {
+-            return new RecordedEffect(java.util.Objects.requireNonNull(this.currentBlockPos, "Cannot record effect without a current block position set").immutable(), type.effect());
++        // Canvas start - reduce collision allocations
++        // recorded effects are immutable, so the last one of a type is reused while its position stays the same
++        private Consumer<Entity> recorded(final int type) {
++            final long position = this.positionsInStep[type];
++            RecordedEffect recorded = this.lastRecorded[type];
++            if (recorded == null || recorded.blockPos().asLong() != position) {
++                recorded = this.lastRecorded[type] = new RecordedEffect(net.minecraft.core.BlockPos.of(position), APPLY_ORDER[type].effect());
++            }
++            return recorded;
+         }
++
++        private final RecordedEffect[] lastRecorded = new RecordedEffect[APPLY_ORDER.length];
++        // Canvas end - reduce collision allocations
+ 
+         record RecordedEffect(
+             net.minecraft.core.BlockPos blockPos,
 @@ -113,5 +_,6 @@
              }
          }

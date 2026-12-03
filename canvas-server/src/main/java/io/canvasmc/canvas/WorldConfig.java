@@ -353,6 +353,22 @@ public class WorldConfig extends Part {
             public boolean itemEntitiesWaitTwoSecondsForMergeCheckAlways = false;
         }
 
+        public Boats boats = new Boats();
+        public static class Boats extends Part {
+
+            {
+                option("skipUnobservedVehicleEventAllocations")
+                    .docs(
+                        "Boats create a VehicleUpdateEvent and two Bukkit Locations every tick, even when no plugin",
+                        "listens for vehicle events. With this enabled, the update event is only created when a plugin",
+                        "listens for it, and the locations of a VehicleMoveEvent only when the boat moved and a plugin",
+                        "listens for that. Events are still fired as before whenever a listener is registered"
+                    );
+            }
+
+            public boolean skipUnobservedVehicleEventAllocations = false;
+        }
+
         public EntityCollisionMode entityCollisionMode = EntityCollisionMode.VANILLA;
         public enum EntityCollisionMode {
             VANILLA,

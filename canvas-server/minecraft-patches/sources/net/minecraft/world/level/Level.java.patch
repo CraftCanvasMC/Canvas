@@ -18,6 +18,84 @@
  
          ((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel)this).moonrise$getEntityLookup().getHardCollidingEntities(entity, box, ret, predicate);
  
+@@ -609,8 +_,8 @@
+         final int maxBlockZ = Mth.floor(aabb.maxZ + ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.COLLISION_EPSILON) + 1;
+ 
+         final BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
+-        final ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.LazyEntityCollisionContext collisionShape = new ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.LazyEntityCollisionContext(entity);
+-        BlockPos selected = null;
++        ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.LazyEntityCollisionContext collisionShape = null; // Canvas - reduce collision allocations
++        BlockPos.MutableBlockPos selected = null; // Canvas - reduce collision allocations - updated in place instead of copying every better candidate
+         double selectedDistance = Double.MAX_VALUE;
+         final Vec3 entityPos = entity.position();
+ 
+@@ -698,6 +_,11 @@
+ 
+                                 if (edgeCount == 0 || ((edgeCount != 1 || blockData.hasLargeCollisionShape()) && (edgeCount != 2 || blockData.getBlock() == Blocks.MOVING_PISTON))) {
+                                     if (blockCollision == null) {
++                                        // Canvas start - reduce collision allocations
++                                        if (collisionShape == null) {
++                                            collisionShape = new ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.LazyEntityCollisionContext(entity);
++                                        }
++                                        // Canvas end - reduce collision allocations
+                                         blockCollision = blockData.getCollisionShape((Level)(Object)this, mutablePos, collisionShape);
+ 
+                                         if (blockCollision.isEmpty()) {
+@@ -706,24 +_,32 @@
+                                     }
+ 
+                                     // avoid VoxelShape#move by shifting the entity collision shape instead
+-                                    final AABB shiftedAABB = aabb.move(-(double)blockX, -(double)blockY, -(double)blockZ);
++                                    // Canvas start - reduce collision allocations - the bounds of aabb.move(-blockX, -blockY, -blockZ)
++                                    final double shiftedMinX = aabb.minX + -(double)blockX;
++                                    final double shiftedMinY = aabb.minY + -(double)blockY;
++                                    final double shiftedMinZ = aabb.minZ + -(double)blockZ;
++                                    final double shiftedMaxX = aabb.maxX + -(double)blockX;
++                                    final double shiftedMaxY = aabb.maxY + -(double)blockY;
++                                    final double shiftedMaxZ = aabb.maxZ + -(double)blockZ;
++                                    // Canvas end - reduce collision allocations
+ 
+                                     final AABB singleAABB = ((ca.spottedleaf.moonrise.patches.collisions.shape.CollisionVoxelShape)blockCollision).moonrise$getSingleAABBRepresentation();
+                                     if (singleAABB != null) {
+-                                        if (!ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersect(singleAABB, shiftedAABB)) {
++                                        if (!ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersect(singleAABB, shiftedMinX, shiftedMinY, shiftedMinZ, shiftedMaxX, shiftedMaxY, shiftedMaxZ)) { // Canvas - reduce collision allocations
+                                             continue;
+                                         }
+ 
+-                                        selected = mutablePos.immutable();
++                                        (selected == null ? selected = new BlockPos.MutableBlockPos() : selected).set(mutablePos); // Canvas - reduce collision allocations
+                                         selectedDistance = distance;
+                                         continue;
+                                     }
+ 
+-                                    if (!ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersectNoEmpty(blockCollision, shiftedAABB)) {
++                                    final ca.spottedleaf.moonrise.patches.collisions.shape.CollisionVoxelShape shape = (ca.spottedleaf.moonrise.patches.collisions.shape.CollisionVoxelShape)blockCollision; // Canvas - reduce collision allocations
++                                    if (!ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersectNoEmpty(blockCollision, shape.moonrise$offsetX(), shape.moonrise$offsetY(), shape.moonrise$offsetZ(), shiftedMinX, shiftedMinY, shiftedMinZ, shiftedMaxX, shiftedMaxY, shiftedMaxZ)) { // Canvas - reduce collision allocations
+                                         continue;
+                                     }
+ 
+-                                    selected = mutablePos.immutable();
++                                    (selected == null ? selected = new BlockPos.MutableBlockPos() : selected).set(mutablePos); // Canvas - reduce collision allocations
+                                     selectedDistance = distance;
+                                     continue;
+                                 }
+@@ -734,7 +_,15 @@
+             }
+         }
+ 
+-        return java.util.Optional.ofNullable(selected);
++        // Canvas start - reduce collision allocations - keep the entity's current support when it is found again
++        if (selected == null) {
++            return java.util.Optional.empty();
++        }
++        if (entity.mainSupportingBlockPos.isPresent() && entity.mainSupportingBlockPos.get().equals(selected)) {
++            return entity.mainSupportingBlockPos;
++        }
++        return java.util.Optional.of(selected.immutable());
++        // Canvas end - reduce collision allocations
+     }
+     // Paper end - optimise collisions
+     // Paper start - getblock optimisations - cache world height/sections
 @@ -1600,26 +_,36 @@
          // Paper - Fix MC-117075 use removeAll - remove iterator in favour of indexed for loop, ensuring compile error if something uses iter incorrectly
          boolean tickBlockEntities = regionizedWorldData.regionData.tickHandle.getTickManager().doesRunGameElements(); // Canvas - region threading
