@@ -11788,10 +11788,10 @@ index 0000000000000000000000000000000000000000..4f7fcf24563293faa7dea0eeeca64dda
 +    }
 +}
 diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/paper/threadedregions/TickRegions.java
-index 8424cf9d4617b4732d44cc460d25b04481068989..27882279f248cd8b3bf4cc243fa5386b0d9d9ef8 100644
+index 8424cf9d4617b4732d44cc460d25b04481068989..027df608faa5d45be306edc8c509aef8f150d476 100644
 --- a/io/papermc/paper/threadedregions/TickRegions.java
 +++ b/io/papermc/paper/threadedregions/TickRegions.java
-@@ -1,10 +1,756 @@
+@@ -1,10 +1,775 @@
  package io.papermc.paper.threadedregions;
  
 -// placeholder class for Folia
@@ -11810,6 +11810,7 @@ index 8424cf9d4617b4732d44cc460d25b04481068989..27882279f248cd8b3bf4cc243fa5386b
 +import io.papermc.paper.configuration.GlobalConfiguration;
 +import it.unimi.dsi.fastutil.longs.Long2ReferenceMap;
 +import it.unimi.dsi.fastutil.longs.Long2ReferenceOpenHashMap;
++import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 +import it.unimi.dsi.fastutil.objects.ObjectHeapPriorityQueue;
 +import it.unimi.dsi.fastutil.objects.Reference2ReferenceMap;
 +import it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap;
@@ -12247,7 +12248,25 @@ index 8424cf9d4617b4732d44cc460d25b04481068989..27882279f248cd8b3bf4cc243fa5386b
 +                max = Math.max(10, localPlayers.size());
 +            }
 +
-+            if (!drainPackets(localPlayers, max)) {
++            final ObjectArrayList<ServerPlayer> suspended = new ObjectArrayList<>(localPlayers);
++            for (final ServerPlayer player : suspended) {
++                player.connection.suspendFlushing();
++            }
++
++            final boolean hasMore;
++            try {
++                hasMore = drainPackets(localPlayers, max);
++            } finally {
++                for (final ServerPlayer player : suspended) {
++                    if (!TickThread.isTickThreadFor(player)) {
++                        // moved out of region
++                        continue;
++                    }
++                    player.connection.resumeFlushing();
++                }
++            }
++
++            if (!hasMore) {
 +                this.hasPackets.set(false);
 +
 +                // handle race of packets being added during packet processing
@@ -24740,20 +24759,27 @@ index 52cb9e845bd18a27cbafd432e5339cf3929b1fc7..d2106aa1acb7858062703fcc81e41773
      }
  
 diff --git a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
-index b328b14919e837546b5e7081ed6e239e4486ee53..47a53dcfe735cf0ad0c67fca49fda580ac96177c 100644
+index b328b14919e837546b5e7081ed6e239e4486ee53..41b0007c597bf3faea90284a21e7ea2ab19910e4 100644
 --- a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
 +++ b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
-@@ -291,10 +291,19 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+@@ -288,13 +288,26 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+     }
+ 
+     public void suspendFlushing() {
++        this.canvas$flushSuspender = Thread.currentThread(); // Canvas - optimize flush calls in region threading
          this.suspendFlushingOnServerThread = true;
      }
  
 +    // Canvas start - optimize flush calls with region threading
++    @Nullable
++    private volatile Thread canvas$flushSuspender;
 +    private int lastSentNonFlushPacketCount = 0;
 +    private int sentNonFlushPacketCount = 0;
 +
      public void resumeFlushing() {
          this.suspendFlushingOnServerThread = false;
 -        this.connection.flushChannel();
++        this.canvas$flushSuspender = null; // Canvas - optimize flush calls with region threading
 +        // this helps reduce flush calls when we have nothing to flush
 +        if (lastSentNonFlushPacketCount != sentNonFlushPacketCount) {
 +            connection.flushChannel();
@@ -24764,20 +24790,19 @@ index b328b14919e837546b5e7081ed6e239e4486ee53..47a53dcfe735cf0ad0c67fca49fda580
  
      public void send(final Packet<?> packet) {
          this.send(packet, null);
-@@ -312,7 +321,11 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+@@ -312,7 +325,10 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
              this.close();
          }
  
 -        boolean flush = !this.suspendFlushingOnServerThread || !this.server.isSameThread();
 +        // Canvas start - region threading
-+        boolean flush = !this.suspendFlushingOnServerThread ||
-+            !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(connection.getPlayer());
++        boolean flush = !this.suspendFlushingOnServerThread || this.canvas$flushSuspender != Thread.currentThread();
 +        if (!flush) sentNonFlushPacketCount++;
 +        // Canvas end - region threading
  
          try {
              this.connection.send(packet, listener, flush);
-@@ -340,24 +353,19 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+@@ -340,24 +356,19 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
          if (!this.connection.isConnected()) {
              return;
          }
