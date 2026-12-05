@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dueris <duerismc@gmail.com>
+Date: Sat, 5 Dec 2026 11:08:52 -0700
+Subject: [PATCH] Batch Connection Packet Writes
+
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index 9c83ad4d41a8b97331c94e3ea260e04096caca5b..844fd1d17990741202e0797f119642aacca0e475 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -444,6 +444,12 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     }
+ 
+     public void send(final Packet<?> packet, final @Nullable ChannelFutureListener listener, final boolean flush) {
++    // Canvas start - batch connection packet writes - defer queue processing while suspended
++        this.send(packet, listener, flush, false);
++    }
++
++    public void send(final Packet<?> packet, final @Nullable ChannelFutureListener listener, final boolean flush, final boolean deferProcessing) {
++    // Canvas end - batch connection packet writes - defer queue processing while suspended
+         // Paper start - Optimize network: Handle oversized packets better
+         final boolean connected = this.isConnected();
+         if (!connected && !this.preparing) {
+@@ -474,7 +480,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+                 this.pendingActions.addAll(actions);
+             }
+ 
+-            this.flushQueue();
++            if (!deferProcessing) this.flushQueue(); // Canvas - batch connection packet writes - defer queue processing while suspended
+             // Paper end - Optimize network
+         }
+     }
+@@ -575,7 +581,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         if (false && this.isConnected()) { // Folia - region threading - connection fixes
+             this.flush();
+         } else {
+-            this.pendingActions.add(new WrappedConsumer(Connection::flush)); // Paper - Optimize network
++            this.pendingActions.add(new FlushAction()); // Paper - Optimize network // Canvas - batch connection packet writes
+             this.flushQueue(); // Folia - region threading - connection fixes
+         }
+     }
+@@ -624,18 +630,52 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+                 final ca.spottedleaf.concurrentutil.collection.MultiThreadedQueue<WrappedConsumer>
+                     queue = (ca.spottedleaf.concurrentutil.collection.MultiThreadedQueue<WrappedConsumer>)this.pendingActions;
+ 
+-                WrappedConsumer holder;
+-                for (;;) {
+-                    // synchronise so that queue clears appear atomic
+-                    synchronized (queue) {
+-                        holder = queue.pollIf(Connection::canWrite);
++                // Canvas start - batch queued packet writes
++
++                // previously, each packet was submitted to the event loop as one task per packet.
++                // NOW, we collect consecutive sends and flushes, and push them to the event loop
++                // as one task instead of one per packet
++
++                // note: other actions MUST end the batch, so ordering is kept properly
++
++                final boolean inEventLoop = this.channel.eventLoop().inEventLoop();
++                it.unimi.dsi.fastutil.objects.ObjectArrayList<WrappedConsumer> batch = null;
++                try {
++                    WrappedConsumer holder;
++                    for (;;) {
++                        // synchronise so that queue clears appear atomic
++                        synchronized (queue) {
++                            holder = queue.pollIf(Connection::canWrite);
++                        }
++                        if (holder == null) {
++                            break;
++                        }
++
++                        if (!inEventLoop && (holder instanceof PacketSendAction || holder instanceof FlushAction)) {
++                            if (batch == null) {
++                                batch = new it.unimi.dsi.fastutil.objects.ObjectArrayList<>();
++                            }
++
++                            // not in event loop, and is a send or flush action
++                            batch.add(holder);
++                            continue;
++                        }
++
++                        // not a send or flush action, check batch and submit
++                        if (batch != null) {
++                            this.submitBatch(batch);
++                            batch = null;
++                        }
++
++                        holder.accept(this);
+                     }
+-                    if (holder == null) {
+-                        break;
++                } finally {
++                    if (batch != null) {
++                        // gotta submit this before we release the flushing lock
++                        this.submitBatch(batch);
+                     }
+-
+-                    holder.accept(this);
+                 }
++                // Canvas end - batch queued packet writes
+ 
+             } finally {
+                 if (set) {
+@@ -647,6 +687,28 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         return true;
+         // Folia end - region threading - connection fixes
+     }
++    // Canvas start - batch queued packet writes
++
++    private void submitBatch(final it.unimi.dsi.fastutil.objects.ObjectArrayList<WrappedConsumer> batch) {
++        if (batch.size() == 1) {
++
++            // sendPacket and flush actions schedule onto the event loop
++            // themselves, so no point in scheduling here
++
++            batch.getFirst().accept(this);
++            return;
++        }
++
++        // on the event loop, sendPacket and flush run immediately, so we
++        // schedule here, and run them all in order
++
++        this.channel.eventLoop().execute(() -> {
++            for (final WrappedConsumer wrappedConsumer : batch) {
++                wrappedConsumer.accept(this);
++            }
++        });
++    }
++    // Canvas end - batch queued packet writes
+     // Paper end - Optimize network
+ 
+     private static final int MAX_PER_TICK = io.papermc.paper.configuration.GlobalConfiguration.get().misc.maxJoinsPerTick; // Paper - Buffer joins to world
+@@ -1098,6 +1160,14 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         }
+     }
+ 
++    // Canvas start - batch queued packet writes
++    private static final class FlushAction extends WrappedConsumer {
++        private FlushAction() {
++            super(Connection::flush);
++        }
++    }
++
++    // Canvas end - batch queued packet writes
+     private static final class PacketSendAction extends WrappedConsumer {
+         private final Packet<?> packet;
+ 
+diff --git a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+index 41b0007c597bf3faea90284a21e7ea2ab19910e4..b1c2498208cd6eb8852dd6b634bb798fc3a3c181 100644
+--- a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+@@ -331,7 +331,7 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+         // Canvas end - region threading
+ 
+         try {
+-            this.connection.send(packet, listener, flush);
++            this.connection.send(packet, listener, flush, !flush); // Canvas - defer queue processing while flushing is suspended, resumeFlushing flushes the queue
+         } catch (Throwable t) {
+             CrashReport report = CrashReport.forThrowable(t, "Sending packet");
+             CrashReportCategory category = report.addCategory("Packet being sent");
