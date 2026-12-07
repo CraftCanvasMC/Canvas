@@ -14,7 +14,7 @@ val canvasPatchRouletteEndpoint = "https://patch-roulette.canvasmc.io/api"
 
 paperweight {
     filterPatches = false
-    gitFilePatches = true
+    gitFilePatches = false
     upstreams.paper {
         ref = providers.gradleProperty("paperRef")
 
