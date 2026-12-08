@@ -5,7 +5,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FlowingFluid;
-import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
 import org.jspecify.annotations.Nullable;
@@ -34,8 +33,7 @@ public class FlowableFluidUtils {
             if (fluidState3 == null) {
                 return true; // shortcut
             }
-            Fluid fluid = fluidState3.getType();
-            if (belowFluidState.canBeReplacedWith(level, belowPos, fluid, Direction.DOWN) && FlowingFluid.canHoldSpecificFluid(level, belowPos, belowBlockState, fluid)) {
+            if (belowFluidState.canBeReplacedWith(level, belowPos, fluidState3, Direction.DOWN) && FlowingFluid.canHoldSpecificFluid(level, belowPos, belowBlockState, fluidState3)) {
                 return true;
             }
         }
@@ -45,7 +43,7 @@ public class FlowableFluidUtils {
 
     private static boolean canSpreadToSidesNormally(LevelReader level, BlockPos pos, BlockState state, FluidState fluidState) {
         int nextFluidLevel = fluidState.getAmount() - ((FlowingFluid) fluidState.getType()).getDropOff(level);
-        if (fluidState.getValue(FlowingFluid.FALLING)) {
+        if (fluidState.isFalling()) {
             nextFluidLevel = 7;
         }
         if (nextFluidLevel > 0) {
@@ -63,7 +61,7 @@ public class FlowableFluidUtils {
                     if (fluidState2 == null) {
                         return true; // shortcut
                     }
-                    if (FlowingFluid.canHoldSpecificFluid(level, offsetPos, offsetBlockState, fluidState2.getType())) {
+                    if (FlowingFluid.canHoldSpecificFluid(level, offsetPos, offsetBlockState, fluidState2)) {
                         return true; // shortcut
                     }
                 }
@@ -83,7 +81,7 @@ public class FlowableFluidUtils {
             BlockPos blockPos = mutable.setWithOffset(pos, direction);
             BlockState blockState = level.getBlockState(blockPos);
             FluidState fluidState = blockState.getFluidState();
-            if (fluidState.getType().isSame(receiver) && FlowingFluid.canPassThroughWall(direction, level, pos, state, blockPos, blockState)) {
+            if (fluidState.is(receiver) && FlowingFluid.canPassThroughWall(direction, level, pos, state, blockPos, blockState)) {
                 if (fluidState.isSource()) {
                     j++;
                 }
@@ -106,12 +104,12 @@ public class FlowableFluidUtils {
         BlockPos blockPos2 = mutable.setWithOffset(pos, Direction.UP);
         BlockState blockState3 = level.getBlockState(blockPos2);
         FluidState fluidState3 = blockState3.getFluidState();
-        if (!fluidState3.isEmpty() && fluidState3.getType().isSame(receiver) && FlowingFluid.canPassThroughWall(Direction.UP, level, pos, state, blockPos2, blockState3)) {
-            return receiver.getFlowing(8, true);
+        if (!fluidState3.isEmpty() && fluidState3.is(receiver) && FlowingFluid.canPassThroughWall(Direction.UP, level, pos, state, blockPos2, blockState3)) {
+            return receiver.getFlowing(8);
         }
         else {
             int k = i - receiver.getDropOff(level);
-            return k <= 0 ? Fluids.EMPTY.defaultFluidState() : receiver.getFlowing(k, false);
+            return k <= 0 ? Fluids.EMPTY.defaultFluidState() : receiver.getFlowing(k);
         }
     }
 

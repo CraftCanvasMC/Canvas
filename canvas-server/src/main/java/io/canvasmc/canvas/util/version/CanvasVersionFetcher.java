@@ -20,7 +20,7 @@ import net.kyori.adventure.text.format.TextDecoration;
 import org.jetbrains.annotations.Contract;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
-import oshi.SystemInfo;
+import oshi.spi.SystemInfoFactory;
 
 import static net.kyori.adventure.text.Component.text;
 
@@ -195,7 +195,7 @@ public class CanvasVersionFetcher implements VersionFetcher {
         }
 
         builder.append(text("CPU ", PRIMARY));
-        builder.append(text(new SystemInfo().getHardware().getProcessor().getProcessorIdentifier().getName(), SECONDARY));
+        builder.append(text(SystemInfoFactory.create().getHardware().getProcessor().getProcessorIdentifier().getName(), SECONDARY));
         builder.append(text(" (", PRIMARY));
         builder.append(text(Runtime.getRuntime().availableProcessors(), INFORMATION));
         builder.append(text(")", PRIMARY));

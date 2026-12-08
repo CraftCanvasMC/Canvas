@@ -8,7 +8,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.commands.suggestions.SuggestionContext;
 
 /**
  * Just a generally better suggestion provider...
@@ -28,6 +28,6 @@ public class StringSuggestionProvider implements SuggestionProvider<CommandSourc
         final CommandContext<CommandSourceStack> context,
         final SuggestionsBuilder builder
     ) {
-        return SharedSuggestionProvider.suggest(vals, builder);
+        return SuggestionContext.suggest(vals, builder);
     }
 }
