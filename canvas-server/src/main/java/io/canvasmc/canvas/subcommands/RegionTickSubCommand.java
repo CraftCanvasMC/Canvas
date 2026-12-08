@@ -3,9 +3,7 @@ package io.canvasmc.canvas.subcommands;
 import com.google.common.base.Strings;
 import com.mojang.brigadier.Command;
 import com.mojang.brigadier.StringReader;
-import com.mojang.brigadier.arguments.FloatArgumentType;
-import com.mojang.brigadier.arguments.LongArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.arguments.ArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
@@ -29,6 +27,9 @@ import java.util.function.Predicate;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.FloatArgument;
+import net.minecraft.commands.arguments.LongArgument;
+import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.commands.arguments.coordinates.WorldCoordinate;
 import net.minecraft.commands.arguments.coordinates.WorldCoordinates;
 import net.minecraft.commands.suggestions.SuggestionContext;
@@ -56,7 +57,7 @@ public class RegionTickSubCommand implements SubCommand {
     private static final SimpleCommandExceptionType NO_REGION_EXISTS = new SimpleCommandExceptionType(
         Component.literal("No region exists at the specified block coordinates")
     );
-    private static final FloatArgumentType RATE = FloatArgumentType.floatArg(
+    private static final ArgumentType<Float> RATE = FloatArgument.floatArg(
         TickRegionScheduler.MIN_TR,
         TickRegionScheduler.MAX_TR
     );
@@ -77,20 +78,20 @@ public class RegionTickSubCommand implements SubCommand {
                                 .executes(RegionTickSubCommand::rate)))
             // capped at 100k ticks, because yes... people do this... and it causes issues
             .then(literal("sprint")
-                      .then(argument("ticks", LongArgumentType.longArg(0L, 100_000L))
-                                .then(argument("handle", StringArgumentType.greedyString())
+                      .then(argument("ticks", LongArgument.longArg(0L, 100_000L))
+                                .then(argument("handle", StringArgument.greedyString())
                                           .suggests(new HandleSuggestionProvider())
                                           .executes(RegionTickSubCommand::sprint))))
             .then(literal("walk")
-                      .then(argument("handle", StringArgumentType.greedyString())
+                      .then(argument("handle", StringArgument.greedyString())
                                 .suggests(new HandleSuggestionProvider())
                                 .executes(RegionTickSubCommand::walk)))
             .then(literal("pause")
-                      .then(argument("handle", StringArgumentType.greedyString())
+                      .then(argument("handle", StringArgument.greedyString())
                                 .suggests(new HandleSuggestionProvider())
                                 .executes(RegionTickSubCommand::pause)))
             .then(literal("play")
-                      .then(argument("handle", StringArgumentType.greedyString())
+                      .then(argument("handle", StringArgument.greedyString())
                                 .suggests(new HandleSuggestionProvider())
                                 .executes(RegionTickSubCommand::play)));
     }
@@ -101,15 +102,15 @@ public class RegionTickSubCommand implements SubCommand {
     }
 
     private static int rate(final CommandContext<CommandSourceStack> context) {
-        TickRegionScheduler.setTickRate(FloatArgumentType.getFloat(context, "rate"));
+        TickRegionScheduler.setTickRate(FloatArgument.getFloat(context, "rate"));
         return Command.SINGLE_SUCCESS;
     }
 
     private static int sprint(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        final long ticksToSprint = LongArgumentType.getLong(context, "ticks");
+        final long ticksToSprint = LongArgument.getLong(context, "ticks");
 
         postActionTo(
-            StringArgumentType.getString(context, "handle"),
+            StringArgument.getString(context, "handle"),
             context.getSource().getPlayer(),
             (scheduleHandle) -> scheduleHandle.getTickManager()
                 .postAction(new ScheduledHandleTickState.Action.StartSprinting(ticksToSprint))
@@ -124,7 +125,7 @@ public class RegionTickSubCommand implements SubCommand {
 
     private static int walk(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
         postActionTo(
-            StringArgumentType.getString(context, "handle"),
+            StringArgument.getString(context, "handle"),
             context.getSource().getPlayer(),
             (scheduleHandle) -> {
                 if (scheduleHandle.getTickManager().isSprinting()) {
@@ -142,7 +143,7 @@ public class RegionTickSubCommand implements SubCommand {
 
     private static int pause(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
         postActionTo(
-            StringArgumentType.getString(context, "handle"),
+            StringArgument.getString(context, "handle"),
             context.getSource().getPlayer(),
             (scheduleHandle) -> scheduleHandle.getTickManager().postAction(new ScheduledHandleTickState.Action.Pause())
         );
@@ -156,7 +157,7 @@ public class RegionTickSubCommand implements SubCommand {
 
     private static int play(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
         postActionTo(
-            StringArgumentType.getString(context, "handle"),
+            StringArgument.getString(context, "handle"),
             context.getSource().getPlayer(),
             (scheduleHandle) -> scheduleHandle.getTickManager().postAction(new ScheduledHandleTickState.Action.Play())
         );

@@ -1,14 +1,14 @@
 package io.canvasmc.canvas.subcommands;
 
 import com.mojang.brigadier.Command;
-import com.mojang.brigadier.arguments.BoolArgumentType;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import io.canvasmc.canvas.GlobalConfiguration;
 import io.canvasmc.canvas.commands.SubCommand;
 import io.papermc.paper.threadedregions.RegionizedServer;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.arguments.BooleanArgument;
+import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.dedicated.DedicatedServerProperties;
@@ -24,13 +24,13 @@ public class SetMaxPlayersSubCommand implements SubCommand {
 
     @Override
     public LiteralArgumentBuilder<CommandSourceStack> construct(final LiteralArgumentBuilder<CommandSourceStack> base, final CommandBuildContext buildContext) {
-        return base.then(argument("count", IntegerArgumentType.integer(0))
+        return base.then(argument("count", IntegerArgument.integer(0))
             .executes(context -> execute(
-                IntegerArgumentType.getInteger(context, "count"), false)
-            ).then(argument("persist", BoolArgumentType.bool())
+                IntegerArgument.getInteger(context, "count"), false)
+            ).then(argument("persist", BooleanArgument.bool())
                 .executes(context -> execute(
-                    IntegerArgumentType.getInteger(context, "count"),
-                    BoolArgumentType.getBool(context, "persist")
+                    IntegerArgument.getInteger(context, "count"),
+                    BooleanArgument.getBool(context, "persist")
                 ))));
     }
 

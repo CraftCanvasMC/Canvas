@@ -2,8 +2,6 @@ package io.canvasmc.canvas.subcommands;
 
 import com.google.common.collect.ImmutableMap;
 import com.mojang.brigadier.Command;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
@@ -16,6 +14,8 @@ import java.util.Arrays;
 import java.util.stream.Collectors;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.arguments.IntegerArgument;
+import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -69,16 +69,16 @@ public class MobCapsSubCommand implements SubCommand {
     ) {
         return base
             .then(literal("get")
-                      .then(argument("category", StringArgumentType.word())
+                      .then(argument("category", StringArgument.word())
                                 .suggests(new StringSuggestionProvider(ARGS))
                                 .executes(MobCapsSubCommand::getOperation)))
             .then(literal("set")
-                      .then(argument("category", StringArgumentType.word())
+                      .then(argument("category", StringArgument.word())
                                 .suggests(new StringSuggestionProvider(ARGS))
-                                .then(argument("value", IntegerArgumentType.integer(0))
+                                .then(argument("value", IntegerArgument.integer(0))
                                           .executes(MobCapsSubCommand::setOperation))))
             .then(literal("reset")
-                      .then(argument("category", StringArgumentType.word())
+                      .then(argument("category", StringArgument.word())
                                 .suggests(new StringSuggestionProvider(ARGS))
                                 .executes(MobCapsSubCommand::resetOperation)));
     }
@@ -122,7 +122,7 @@ public class MobCapsSubCommand implements SubCommand {
         return AbstractCommandExecution.executeOnGlobal(
             () -> {
                 final SpawnCategory category = getCategory(ctx);
-                final int value = IntegerArgumentType.getInteger(ctx, "value");
+                final int value = IntegerArgument.getInteger(ctx, "value");
 
                 // someone will try this istg
                 if (!CraftSpawnCategory.isValidForLimits(category)) {
@@ -161,7 +161,7 @@ public class MobCapsSubCommand implements SubCommand {
     }
 
     private static SpawnCategory getCategory(final CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
-        final String raw = StringArgumentType.getString(ctx, "category");
+        final String raw = StringArgument.getString(ctx, "category");
         final String upper = raw.toUpperCase();
         final SpawnCategory parsed = NAME2CATEGORY.get(upper);
 
