@@ -7,6 +7,7 @@ dependencies {
     api("com.google.protobuf:protobuf-java:4.30.1")
 
     compileOnly("org.jspecify:jspecify:1.0.0")
+    compileOnly("org.jetbrains:annotations:26.1.0")
     compileOnly("it.unimi.dsi:fastutil:8.5.18")
     compileOnly("com.google.code.gson:gson:2.13.2")
     compileOnly("org.yaml:snakeyaml:2.3")
@@ -14,7 +15,10 @@ dependencies {
 
     testImplementation("org.junit.jupiter:junit-jupiter:6.0.3")
     testImplementation("org.jspecify:jspecify:1.0.0")
+    testCompileOnly("org.jetbrains:annotations:26.1.0")
     testImplementation("it.unimi.dsi:fastutil:8.5.18")
+    testImplementation("com.google.code.gson:gson:2.13.2")
+    testImplementation("org.yaml:snakeyaml:2.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.0.3")
 }
 
