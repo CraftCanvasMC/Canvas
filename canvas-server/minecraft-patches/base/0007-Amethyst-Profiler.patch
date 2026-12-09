@@ -4,22 +4,175 @@ Date: Tue, 17 Nov 2026 11:24:50 -0700
 Subject: [PATCH] Amethyst Profiler
 
 
+diff --git a/io/canvasmc/canvas/profiler/CanvasNetwork.java b/io/canvasmc/canvas/profiler/CanvasNetwork.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..45a419d159b4ab77515c0827ee9d39fa54e3095c
+--- /dev/null
++++ b/io/canvasmc/canvas/profiler/CanvasNetwork.java
+@@ -0,0 +1,121 @@
++package io.canvasmc.canvas.profiler;
++
++import io.canvasmc.amethyst.monitor.ConnectionTraffic;
++import io.canvasmc.amethyst.monitor.NetworkModule;
++import io.canvasmc.amethyst.monitor.NetworkPlatform;
++import io.netty.buffer.ByteBuf;
++import io.netty.channel.ChannelDuplexHandler;
++import io.netty.channel.ChannelHandlerContext;
++import io.netty.channel.ChannelPromise;
++import io.papermc.paper.network.ChannelInitializeListenerHolder;
++import io.papermc.paper.threadedregions.ThreadedRegionizer;
++import io.papermc.paper.threadedregions.TickRegions;
++import net.minecraft.network.Connection;
++import net.minecraft.network.HandlerNames;
++import net.minecraft.network.protocol.Packet;
++import net.minecraft.server.level.ServerPlayer;
++import net.minecraft.world.level.ChunkPos;
++import org.bukkit.NamespacedKey;
++import org.jetbrains.annotations.Contract;
++import org.jspecify.annotations.Nullable;
++
++public final class CanvasNetwork implements NetworkPlatform<Connection, Packet<?>> {
++    public static final CanvasNetwork INSTANCE = new CanvasNetwork();
++    public static final NamespacedKey LISTENER_KEY = new NamespacedKey("canvas", "amethyst");
++
++    private CanvasNetwork() {
++    }
++
++    static void install() {
++        ChannelInitializeListenerHolder.addListener(LISTENER_KEY, (channel) -> {
++            if (channel.pipeline().get(HandlerNames.PACKET_HANDLER) instanceof Connection connection) {
++                final Traffic traffic = new Traffic(connection);
++                channel.pipeline().addFirst("amethyst_bytes", new Counter(traffic, false));
++                channel.pipeline().addBefore(HandlerNames.PACKET_HANDLER, "amethyst_packets", new Counter(traffic, true));
++                channel.closeFuture().addListener((_) -> traffic.close());
++            }
++        });
++    }
++
++    @Override
++    public long connectionHandle(final Connection connection) {
++        final ServerPlayer player = connection.getPlayer();
++        //noinspection ConstantValue - it's nullable, trust
++        if (player == null) {
++            return NetworkModule.NO_HANDLE;
++        }
++
++        final ChunkPos chunk = player.chunkPosition();
++        final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData>
++            region = player.level().regioniser.getRegionAtUnsynchronised(chunk.x(), chunk.z());
++        return region == null ? NetworkModule.NO_HANDLE : RegionHooks.handle(region);
++    }
++
++    @Override
++    public String describePacket(final Packet<?> packet) {
++        return packet.type().id().toString();
++    }
++
++    private static final class Traffic {
++        private final Connection connection;
++
++        @Nullable
++        private ConnectionTraffic<Connection> cached;
++
++        private Traffic(final Connection connection) {
++            this.connection = connection;
++        }
++
++        @Contract("null -> null; !null -> !null")
++        @Nullable
++        private ConnectionTraffic<Connection> current(
++            @Nullable
++            final NetworkModule<Connection, Packet<?>> module
++        ) {
++            return cached = module == null ? null : module.traffic(connection, cached);
++        }
++
++        private void close() {
++            if (cached != null) {
++                cached.close();
++                cached = null;
++            }
++        }
++    }
++
++    private static final class Counter extends ChannelDuplexHandler {
++        private final Traffic traffic;
++        private final boolean packets;
++
++        private Counter(final Traffic traffic, final boolean packets) {
++            this.traffic = traffic;
++            this.packets = packets;
++        }
++
++        private void count(final Object msg, final boolean in) {
++            final NetworkModule<Connection, Packet<?>> module = NetworkModule.active();
++            final ConnectionTraffic<Connection> counts = traffic.current(module);
++            if (counts == null) {
++                return;
++            }
++
++            if (packets && msg instanceof Packet<?> packet) {
++                module.packet(counts, packet, in);
++            } else if (!packets && msg instanceof ByteBuf buf) {
++                counts.bytes(buf.readableBytes(), in);
++            }
++        }
++
++        @Override
++        public void channelRead(final ChannelHandlerContext ctx, final Object msg) throws Exception {
++            count(msg, true);
++            super.channelRead(ctx, msg);
++        }
++
++        @Override
++        public void write(final ChannelHandlerContext ctx, final Object msg, final ChannelPromise promise) throws Exception {
++            count(msg, false);
++            super.write(ctx, msg, promise);
++        }
++    }
++}
 diff --git a/io/canvasmc/canvas/profiler/CanvasPlatform.java b/io/canvasmc/canvas/profiler/CanvasPlatform.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ad99749d3035338eefc22ea305c2637ced24a2a
+index 0000000000000000000000000000000000000000..154ec2b65da1e832691182355f351fda8ca8e806
 --- /dev/null
 +++ b/io/canvasmc/canvas/profiler/CanvasPlatform.java
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,111 @@
 +package io.canvasmc.canvas.profiler;
 +
 +import io.canvasmc.amethyst.PlatformImplementation;
++import io.canvasmc.amethyst.environment.ConfigFile;
++import io.canvasmc.amethyst.monitor.NetworkPlatform;
 +import io.canvasmc.amethyst.source.SourceResolver;
 +import io.papermc.paper.ServerBuildInfo;
 +import io.papermc.paper.ServerBuildInfoImpl;
++import it.unimi.dsi.fastutil.objects.ObjectArrayList;
++import java.nio.file.Path;
++import java.util.Arrays;
 +import java.util.List;
++import java.util.stream.Stream;
++import net.minecraft.server.MinecraftServer;
++import net.minecraft.server.level.ServerLevel;
 +
 +public class CanvasPlatform implements PlatformImplementation {
 +    private static final ServerBuildInfoImpl BUILD_INF = (ServerBuildInfoImpl) ServerBuildInfo.buildInfo();
++
++    private static final List<String> YAML_CONFIGS = List.of(
++        "config/paper-global.yml",
++        "config/paper-world-defaults.yml",
++        "config/canvas-server.yml",
++        "config/canvas-worlds.yml"
++    );
++    private static final List<String> WORLD_CONFIGS = List.of("paper-world.yml", "canvas-patch.yml");
++    private static final List<String> HIDDEN_CONFIG_PATHS = List.of(
++        "proxies.velocity.secret",
++        "feature-seeds",
++        "structure-seeds",
++        "entities.spawning.slime-chunk-seed"
++    );
++
++    public CanvasPlatform() {
++        CanvasNetwork.install();
++    }
 +
 +    @Override
 +    public String getPlatformVer() {
@@ -41,6 +194,58 @@ index 0000000000000000000000000000000000000000..3ad99749d3035338eefc22ea305c2637
 +    public SourceResolver getResolver() {
 +        // TODO - make proper source resolver
 +        return SourceResolver.INTERNALS_ONLY;
++    }
++
++    @Override
++    public List<String> serverMetricNames() {
++        return List.of("connections");
++    }
++
++    @Override
++    public void sampleServerMetrics(final long[] into) {
++        into[0] = MinecraftServer.getServer().getConnection().getConnections().size();
++    }
++
++    @Override
++    public Path directory() {
++        return MinecraftServer.getServer().getServerDirectory().toAbsolutePath();
++    }
++
++    @Override
++    public List<ConfigFile> configFiles() {
++        final MinecraftServer server = MinecraftServer.getServer();
++        final Path root = directory();
++        final List<ConfigFile> files = new ObjectArrayList<>();
++
++        // add server properties and the main YAML configs
++        files.add(new ConfigFile("server.properties", root.resolve("server.properties"), ConfigFile.Format.PROPERTIES));
++        for (final String name : YAML_CONFIGS) {
++            files.add(new ConfigFile(name, root.resolve(name), ConfigFile.Format.YAML));
++        }
++
++        // now add every per-world config
++        for (final ServerLevel level : server.getAllLevels()) {
++            final Path folder = server.storageSource.getDimensionPath(level.dimension()).toAbsolutePath();
++            for (final String name : WORLD_CONFIGS) {
++                final Path config = folder.resolve(name);
++                files.add(new ConfigFile(root.relativize(config).toString(), config, ConfigFile.Format.YAML));
++            }
++        }
++
++        return List.copyOf(files);
++    }
++
++    @Override
++    public List<String> hiddenConfigPaths() {
++        return Stream.concat(HIDDEN_CONFIG_PATHS.stream(), Arrays.stream(System.getProperty("amethyst.hiddenPaths", "").split(",")))
++            .map(String::trim)
++            .filter((path) -> !path.isEmpty())
++            .toList();
++    }
++
++    @Override
++    public NetworkPlatform<?, ?> network() {
++        return CanvasNetwork.INSTANCE;
 +    }
 +}
 diff --git a/io/canvasmc/canvas/profiler/RegionHooks.java b/io/canvasmc/canvas/profiler/RegionHooks.java
