@@ -101,14 +101,14 @@ public final class HandleTicks {
             .setId(id)
             .setKind(id == 0L ? Handle.Kind.KIND_GLOBAL : Handle.Kind.KIND_REGION)
             .setWorld(world)
-            .setFirstSeenUs(clock.sinceStartUs(firstSeenNanos))
-            .setLastSeenUs(clock.sinceStartUs(lastSeenNanos));
+            .setFirstSeenMicros(clock.sinceStartMicros(firstSeenNanos))
+            .setLastSeenMicros(clock.sinceStartMicros(lastSeenNanos));
 
         long previous = 0L;
         for (int i = 0; i < starts.size(); i++) {
-            final long start = clock.sinceStartUs(starts.getLong(i));
-            out.addTickStartUsDelta(start - previous)
-                .addTickDurationUs(durations.getLong(i) / 1000L)
+            final long start = clock.sinceStartMicros(starts.getLong(i));
+            out.addTickStartMicrosDelta(start - previous)
+                .addTickDurationMicros(durations.getLong(i) / 1000L)
                 .addTasksNs(tasksNanos.getLong(i))
                 .addTasksRuns(tasksRuns.getInt(i));
             previous = start;

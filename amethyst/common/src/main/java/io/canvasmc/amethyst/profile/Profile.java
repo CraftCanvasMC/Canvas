@@ -21,7 +21,9 @@ import io.canvasmc.amethyst.sampler.SamplerSettings;
 import io.canvasmc.amethyst.sampler.async.AsyncProfilerControl;
 import io.canvasmc.amethyst.timeline.TimelineRecorder;
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -37,6 +39,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.jetbrains.annotations.Unmodifiable;
 import org.jspecify.annotations.Nullable;
 
@@ -191,6 +194,47 @@ public final class Profile {
         }
     }
 
+    public static List<Path> recover(final Path directory, final Consumer<String> warn) {
+        final Profile running = ACTIVE.get();
+        final List<Path> leftovers = new ArrayList<>();
+
+        try (final DirectoryStream<Path> dirs = Files.newDirectoryStream(directory, ".amethyst-*.parts")) {
+            dirs.forEach(leftovers::add);
+        } catch (final NoSuchFileException ignored) {
+            return List.of();
+        } catch (final IOException ioe) {
+            warn.accept("Couldn't look for profiles to recover in " + directory + ": " + ioe.getMessage());
+            return List.of();
+        }
+
+        leftovers.sort(null);
+        final List<Path> recovered = new ArrayList<>();
+        for (final Path parts : leftovers) {
+            if (!Files.isDirectory(parts) || (running != null && running.parts.equals(parts))) {
+                continue;
+            }
+
+            final String name = parts.getFileName().toString();
+            final String base = name.substring(1, name.length() - ".parts".length());
+            Path report = directory.resolve(base + ".report");
+            if (Files.exists(report)) {
+                report = directory.resolve(base + "-recovered.report");
+            }
+
+            try {
+                if (ReportFiles.recover(parts, report)) {
+                    recovered.add(report);
+                }
+
+                ReportFiles.delete(parts);
+            } catch (final IOException | RuntimeException thrown) {
+                warn.accept("Couldn't recover the profile in " + parts + ", its parts are kept: " + thrown.getMessage());
+            }
+        }
+
+        return recovered;
+    }
+
     public CompletableFuture<Path> stop(final Metadata.StopReason reason) {
         if (stopping.compareAndSet(false, true)) {
             thread.execute(() -> finish(reason));
@@ -240,12 +284,18 @@ public final class Profile {
         final Part part = new Part(partIndex, partStart, now, last);
         final Report.Builder out = Report.newBuilder().setFormatVersion(ReportFiles.FORMAT_VERSION)
             .addSections(ReportFiles.section(
-                "_part", PartInfo.newBuilder()
+                ReportFiles.PART_INFO, PartInfo.newBuilder()
                     .setIndex(part.index())
-                    .setFromUs(clock.sinceStartUs(part.fromNano()))
-                    .setToUs(clock.sinceStartUs(part.toNano()))
+                    .setFromMicros(clock.sinceStartMicros(part.fromNano()))
+                    .setToMicros(clock.sinceStartMicros(part.toNano()))
                     .build()
             ));
+
+        if (part.first()) {
+            // include the start metadata so a recovered report knows
+            // about the profile if the server dies before it stops
+            out.addSections(ReportFiles.section(ReportFiles.START_METADATA, startMetadata().build()));
+        }
 
         if (sampler != null && !samplerFailed) {
             samples(out, now, last);
@@ -359,8 +409,7 @@ public final class Profile {
         }
     }
 
-    private Metadata metadata(final Metadata.StopReason reason, final long end) {
-        final long startMillis = clock.startEpochNanos() / 1_000_000L;
+    private Metadata.Builder startMetadata() {
         final Settings.Builder recorded = Settings.newBuilder()
             .setTimeoutMs(settings.timeout().toMillis())
             .setMetricIntervalMs(settings.metricInterval().toMillis())
@@ -376,19 +425,15 @@ public final class Profile {
         }
 
         final Metadata.Builder out = Metadata.newBuilder()
-            .setStartEpochMillis(startMillis)
-            .setEndEpochMillis(startMillis + TimeUnit.NANOSECONDS.toMillis(end - clock.startNano()))
-            .setDurationUs(clock.sinceStartUs(end))
+            .setStartEpochMillis(clock.startEpochNanos() / 1_000_000L)
             .setStartNanoTime(clock.startNano())
             .setPlatformName(platform.getPlatformName())
             .setPlatformVersion(platform.getPlatformVer())
             .setMode(settings.focus() == null ? Metadata.Mode.MODE_ALL : Metadata.Mode.MODE_AREA)
             .setSettings(recorded)
             .setStartedBy(settings.startedBy())
-            .setStopReason(reason)
             .addAllWarnings(context.warnings())
-            .addAllModules(modules.stream().map(ProfilerModule::id).toList())
-            .setParts(partIndex);
+            .addAllModules(modules.stream().map(ProfilerModule::id).toList());
 
         if (sampler != null) {
             out.setAsyncProfilerVersion(AsyncProfilerControl.version());
@@ -399,7 +444,23 @@ public final class Profile {
         }
 
         if (settings.focus() != null) {
-            out.setFocusArea(settings.focus().toProto()).addAllFocusChain(timeline.focusChain());
+            out.setFocusArea(settings.focus().toProto());
+        }
+
+        return out;
+    }
+
+    private Metadata metadata(final Metadata.StopReason reason, final long end) {
+        final Metadata.Builder out = startMetadata()
+            .clearWarnings()
+            .addAllWarnings(context.warnings())
+            .setEndEpochMillis(clock.startEpochNanos() / 1_000_000L + TimeUnit.NANOSECONDS.toMillis(end - clock.startNano()))
+            .setDurationMicros(clock.sinceStartMicros(end))
+            .setStopReason(reason)
+            .setParts(partIndex);
+
+        if (settings.focus() != null) {
+            out.addAllFocusChain(timeline.focusChain());
         }
 
         return out.build();

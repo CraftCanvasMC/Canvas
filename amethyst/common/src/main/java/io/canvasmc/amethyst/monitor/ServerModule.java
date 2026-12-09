@@ -62,7 +62,7 @@ public final class ServerModule implements ProfilerModule {
         final long gcTime = collectors(GarbageCollectorMXBean::getCollectionTime);
 
         final ServerSample.Builder sample = ServerSample.newBuilder()
-            .setTimeUs(context.clock().sinceStartUs(nanoTime))
+            .setTimeMicros(context.clock().sinceStartMicros(nanoTime))
             .setProcessCpu(Math.max(0.0, os.getProcessCpuLoad()))
             .setSystemCpu(Math.max(0.0, os.getCpuLoad()))
             .setHeapUsed(heap.getUsed())
