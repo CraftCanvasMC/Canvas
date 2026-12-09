@@ -1,6 +1,7 @@
 package io.canvasmc.amethyst.hooks;
 
 import io.canvasmc.amethyst.attribution.ThreadIntervals;
+import io.canvasmc.amethyst.monitor.NetworkModule;
 import io.canvasmc.amethyst.proto.SampleSet;
 import io.canvasmc.amethyst.sampler.Sampler;
 import io.canvasmc.amethyst.timeline.TimelineRecorder;
@@ -25,6 +26,9 @@ public final class HookSession {
 
     private final List<ThreadIntervals> threads = new CopyOnWriteArrayList<>();
     private final ThreadLocal<ThreadIntervals> intervals = ThreadLocal.withInitial(this::register);
+
+    @Nullable
+    private volatile NetworkModule<?, ?> network;
 
     public HookSession(
         final TimelineRecorder timeline,
@@ -51,6 +55,18 @@ public final class HookSession {
 
     public TimelineRecorder timeline() {
         return timeline;
+    }
+
+    @Nullable
+    public NetworkModule<?, ?> network() {
+        return network;
+    }
+
+    public void setupNetwork(
+        @Nullable
+        final NetworkModule<?, ?> network
+    ) {
+        this.network = network;
     }
 
     public List<ThreadIntervals> threads() {
