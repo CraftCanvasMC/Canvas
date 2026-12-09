@@ -151,14 +151,14 @@ public final class TimelineRecorder implements RegionListener {
     }
 
     public synchronized void snapshot(final String world, final Collection<Region> regions) {
-        final long timeUs = clock.sinceStartUs(nanoTime.getAsLong());
+        final long timeMicros = clock.sinceStartMicros(nanoTime.getAsLong());
         final RegionSnapshot.Builder snapshot = RegionSnapshot.newBuilder()
-            .setTimeUs(timeUs)
+            .setTimeMicros(timeMicros)
             .setWorld(worlds.add(world));
         for (final Region region : regions) {
             if (focus == null || region.handle() == current()) {
                 snapshot.addRegions(sections(region.handle(), region.sections()));
-                metricRows.add(metricRow(timeUs, region.handle(), region.metrics()).build());
+                metricRows.add(metricRow(timeMicros, region.handle(), region.metrics()).build());
             }
         }
 
@@ -170,7 +170,7 @@ public final class TimelineRecorder implements RegionListener {
 
     public synchronized void globalMetrics(final Object2LongMap<String> metrics) {
         if (keeps(0L)) {
-            metricRows.add(metricRow(clock.sinceStartUs(nanoTime.getAsLong()), 0L, metrics).build());
+            metricRows.add(metricRow(clock.sinceStartMicros(nanoTime.getAsLong()), 0L, metrics).build());
         }
     }
 
@@ -256,7 +256,7 @@ public final class TimelineRecorder implements RegionListener {
         }
 
         final RegionEvent.Builder event = RegionEvent.newBuilder()
-            .setTimeUs(clock.sinceStartUs(nanoTime.getAsLong()))
+            .setTimeMicros(clock.sinceStartMicros(nanoTime.getAsLong()))
             .setType(type)
             .setWorld(worlds.add(world))
             .setHandle(handle);
@@ -276,7 +276,7 @@ public final class TimelineRecorder implements RegionListener {
         return false;
     }
 
-    private MetricRow.Builder metricRow(final long timeUs, final long handle, final Object2LongMap<String> metrics) {
+    private MetricRow.Builder metricRow(final long timeMicros, final long handle, final Object2LongMap<String> metrics) {
         final int[] indices = new int[metrics.size()];
         final long[] values = new long[metrics.size()];
 
@@ -295,7 +295,7 @@ public final class TimelineRecorder implements RegionListener {
         }
 
         final MetricRow.Builder row = MetricRow.newBuilder()
-            .setTimeUs(timeUs)
+            .setTimeMicros(timeMicros)
             .setHandle(handle);
         for (final long value : aligned) {
             row.addValues(value);

@@ -149,7 +149,7 @@ public final class JfrSampleReader {
         }
 
         into.add(
-            clock.sinceStartUs(nanoTime),
+            clock.sinceStartMicros(nanoTime),
             stacks.stack(reader, event.stackTraceId),
             thread,
             handle,

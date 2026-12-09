@@ -116,8 +116,8 @@ public final class GcModule implements ProfilerModule, NotificationListener {
 
         // ms precision is all the JVM gives us
         event.setId(cycle.getId())
-            .setStartUs((jvmStartMillis + cycle.getStartTime()) * 1_000L - profileStartMicros)
-            .setDurationUs(cycle.getDuration() * 1_000L)
+            .setStartMicros((jvmStartMillis + cycle.getStartTime()) * 1_000L - profileStartMicros)
+            .setDurationMicros(cycle.getDuration() * 1_000L)
             .setName(info.getGcName())
             .setAction(info.getGcAction())
             .setCause(info.getGcCause())

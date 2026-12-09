@@ -16,10 +16,10 @@ final class SampleColumns {
     private final LongArrayList values = new LongArrayList();
     private final IntArrayList classNames = new IntArrayList();
 
-    private long lastTimeUs;
+    private long lastTimeMicros;
 
     void add(
-        final long timeUs,
+        final long timeMicros,
         final int stack,
         final int thread,
         final long handle,
@@ -27,7 +27,7 @@ final class SampleColumns {
         final long value,
         final int className
     ) {
-        times.add(timeUs);
+        times.add(timeMicros);
         stacks.add(stack);
         threads.add(thread);
         handles.add(handle);
@@ -50,14 +50,14 @@ final class SampleColumns {
 
         for (final int i : order) {
             out
-                .addTimeUsDelta(timeArray[i] - lastTimeUs)
+                .addTimeMicrosDelta(timeArray[i] - lastTimeMicros)
                 .addStack(stacks.getInt(i))
                 .addThread(threads.getInt(i))
                 .addHandle(handles.getLong(i))
                 .addPhaseValue(phases.getInt(i))
                 .addValue(values.getLong(i))
                 .addClassName(classNames.getInt(i));
-            lastTimeUs = timeArray[i];
+            lastTimeMicros = timeArray[i];
         }
 
         times.clear();

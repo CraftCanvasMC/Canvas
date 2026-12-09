@@ -1,6 +1,8 @@
 package io.canvasmc.amethyst.profile;
 
 import com.google.protobuf.MessageLite;
+import io.canvasmc.amethyst.proto.Metadata;
+import io.canvasmc.amethyst.proto.PartInfo;
 import io.canvasmc.amethyst.proto.Report;
 import io.canvasmc.amethyst.proto.Section;
 import java.io.IOException;
@@ -22,6 +24,9 @@ public final class ReportFiles {
     // note: we need the format like this so that when we sort files by their name
     //       it will match numeric order properly so 10.part wont come before 2.part
     public static final String NUM_FORM = "%05d";
+
+    public static final String PART_INFO = "_part";
+    public static final String START_METADATA = "_metadata";
 
     private ReportFiles() {
     }
@@ -57,26 +62,67 @@ public final class ReportFiles {
         final List<Path> files = parts(parts);
         final Path temporary = report.resolveSibling(report.getFileName() + ".tmp");
         try (final OutputStream out = new GZIPOutputStream(Files.newOutputStream(temporary))) {
-            for (final Path file : files) {
-                final Report part;
-                try (final InputStream in = Files.newInputStream(file)) {
-                    part = Report.parseFrom(in);
-                }
-
-                final Report.Builder kept = Report.newBuilder().setFormatVersion(FORMAT_VERSION);
-                for (final Section section : part.getSectionsList()) {
-                    if (!section.getId().startsWith("_")) {
-                        kept.addSections(section);
-                    }
-                }
-
-                kept.build().writeTo(out);
-            }
-
-            Report.newBuilder().setFormatVersion(FORMAT_VERSION).addAllSections(closing).build().writeTo(out);
+            write(files, closing, out);
+        } catch (final IOException | RuntimeException thrown) {
+            // failed, delete the temporary file
+            Files.deleteIfExists(temporary);
+            throw thrown;
         }
 
         Files.move(temporary, report, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static void write(final List<Path> files, final List<Section> closing, final OutputStream out) throws IOException {
+        for (final Path file : files) {
+            final Report part;
+            try (final InputStream in = Files.newInputStream(file)) {
+                part = Report.parseFrom(in);
+            }
+
+            final Report.Builder kept = Report.newBuilder().setFormatVersion(FORMAT_VERSION);
+            for (final Section section : part.getSectionsList()) {
+                if (!section.getId().startsWith("_")) {
+                    kept.addSections(section);
+                }
+            }
+
+            kept.build().writeTo(out);
+        }
+
+        Report.newBuilder().setFormatVersion(FORMAT_VERSION).addAllSections(closing).build().writeTo(out);
+    }
+
+    static boolean recover(final Path parts, final Path report) throws IOException {
+        final List<Path> files = parts(parts);
+        if (files.isEmpty()) {
+            return false;
+        }
+
+        final Metadata.Builder metadata = Metadata.newBuilder();
+        long endMicros = 0L;
+        for (final Path file : List.of(files.getFirst(), files.getLast())) {
+            try (final InputStream in = Files.newInputStream(file)) {
+                for (final Section section : Report.parseFrom(in).getSectionsList()) {
+                    switch (section.getId()) {
+                        case START_METADATA -> metadata.mergeFrom(section.getData());
+                        case PART_INFO -> endMicros = Math.max(endMicros, PartInfo.parseFrom(section.getData()).getToMicros());
+                        default -> {
+                        }
+                    }
+                }
+            }
+        }
+
+        metadata.setStopReason(Metadata.StopReason.STOP_REASON_RECOVERED)
+            .setParts(files.size())
+            .setDurationMicros(endMicros)
+            .addWarnings("Recovered after the server stopped without saving the profile, the time after the last part is missing");
+        if (metadata.getStartEpochMillis() != 0L) {
+            metadata.setEndEpochMillis(metadata.getStartEpochMillis() + endMicros / 1000L);
+        }
+
+        stitch(parts, List.of(section("metadata", metadata.build())), report);
+        return true;
     }
 
     static void delete(final Path parts) throws IOException {
