@@ -29,6 +29,9 @@ public final class ConfigModule implements ProfilerModule {
 
     private final PlatformImplementation platform;
 
+    @Nullable
+    private Configs captured;
+
     public ConfigModule(final PlatformImplementation platform) {
         this.platform = platform;
     }
@@ -38,13 +41,8 @@ public final class ConfigModule implements ProfilerModule {
         return ID;
     }
 
-    @Nullable
     @Override
-    public Configs write(final ModuleContext context, final Part part) {
-        if (!part.first()) {
-            return null;
-        }
-
+    public void start(final ModuleContext context) {
         final ConfigFilter filter = new ConfigFilter(platform.hiddenConfigPaths());
         final Configs.Builder configs = Configs.newBuilder();
         for (final ConfigFile file : platform.configFiles()) {
@@ -68,7 +66,15 @@ public final class ConfigModule implements ProfilerModule {
             }
         }
 
-        return configs.build();
+        captured = configs.build();
+    }
+
+    @Nullable
+    @Override
+    public Configs write(final ModuleContext context, final Part part) {
+        final Configs out = captured;
+        captured = null;
+        return out;
     }
 
     @Nullable
