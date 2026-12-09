@@ -59,14 +59,6 @@ public final class HostProbe {
         }
     }
 
-    private static String orElse(
-        @Nullable
-        final String value,
-        final String fallback
-    ) {
-        return value == null ? fallback : value;
-    }
-
     @Nullable
     static String exec(final String... command) {
         try {
@@ -82,5 +74,13 @@ public final class HostProbe {
             Thread.currentThread().interrupt();
             return null;
         }
+    }
+
+    private static String orElse(
+        @Nullable
+        final String value,
+        final String fallback
+    ) {
+        return value == null ? fallback : value;
     }
 }

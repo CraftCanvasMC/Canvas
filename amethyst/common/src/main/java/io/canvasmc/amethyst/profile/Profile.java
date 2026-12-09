@@ -132,6 +132,47 @@ public final class Profile {
         return profile;
     }
 
+    public static List<Path> recover(final Path directory, final Consumer<String> warn) {
+        final Profile running = ACTIVE.get();
+        final List<Path> leftovers = new ArrayList<>();
+
+        try (final DirectoryStream<Path> dirs = Files.newDirectoryStream(directory, ".amethyst-*.parts")) {
+            dirs.forEach(leftovers::add);
+        } catch (final NoSuchFileException ignored) {
+            return List.of();
+        } catch (final IOException ioe) {
+            warn.accept("Couldn't look for profiles to recover in " + directory + ": " + ioe.getMessage());
+            return List.of();
+        }
+
+        leftovers.sort(null);
+        final List<Path> recovered = new ArrayList<>();
+        for (final Path parts : leftovers) {
+            if (!Files.isDirectory(parts) || (running != null && running.parts.equals(parts))) {
+                continue;
+            }
+
+            final String name = parts.getFileName().toString();
+            final String base = name.substring(1, name.length() - ".parts".length());
+            Path report = directory.resolve(base + ".report");
+            if (Files.exists(report)) {
+                report = directory.resolve(base + "-recovered.report");
+            }
+
+            try {
+                if (ReportFiles.recover(parts, report)) {
+                    recovered.add(report);
+                }
+
+                ReportFiles.delete(parts);
+            } catch (final IOException | RuntimeException thrown) {
+                warn.accept("Couldn't recover the profile in " + parts + ", its parts are kept: " + thrown.getMessage());
+            }
+        }
+
+        return recovered;
+    }
+
     private void begin() throws IOException {
         Files.createDirectories(parts);
 
@@ -192,47 +233,6 @@ public final class Profile {
         } catch (final IOException ignored) {
             // the parts folder is empty, recovery skips it
         }
-    }
-
-    public static List<Path> recover(final Path directory, final Consumer<String> warn) {
-        final Profile running = ACTIVE.get();
-        final List<Path> leftovers = new ArrayList<>();
-
-        try (final DirectoryStream<Path> dirs = Files.newDirectoryStream(directory, ".amethyst-*.parts")) {
-            dirs.forEach(leftovers::add);
-        } catch (final NoSuchFileException ignored) {
-            return List.of();
-        } catch (final IOException ioe) {
-            warn.accept("Couldn't look for profiles to recover in " + directory + ": " + ioe.getMessage());
-            return List.of();
-        }
-
-        leftovers.sort(null);
-        final List<Path> recovered = new ArrayList<>();
-        for (final Path parts : leftovers) {
-            if (!Files.isDirectory(parts) || (running != null && running.parts.equals(parts))) {
-                continue;
-            }
-
-            final String name = parts.getFileName().toString();
-            final String base = name.substring(1, name.length() - ".parts".length());
-            Path report = directory.resolve(base + ".report");
-            if (Files.exists(report)) {
-                report = directory.resolve(base + "-recovered.report");
-            }
-
-            try {
-                if (ReportFiles.recover(parts, report)) {
-                    recovered.add(report);
-                }
-
-                ReportFiles.delete(parts);
-            } catch (final IOException | RuntimeException thrown) {
-                warn.accept("Couldn't recover the profile in " + parts + ", its parts are kept: " + thrown.getMessage());
-            }
-        }
-
-        return recovered;
     }
 
     public CompletableFuture<Path> stop(final Metadata.StopReason reason) {

@@ -276,7 +276,11 @@ public final class TimelineRecorder implements RegionListener {
         return false;
     }
 
-    private MetricRow.Builder metricRow(final long timeMicros, final long handle, final Object2LongMap<String> metrics) {
+    private MetricRow.Builder metricRow(
+        final long timeMicros,
+        final long handle,
+        final Object2LongMap<String> metrics
+    ) {
         final int[] indices = new int[metrics.size()];
         final long[] values = new long[metrics.size()];
 

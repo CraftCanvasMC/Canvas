@@ -48,16 +48,6 @@ public final class ReportFiles {
         Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
-    static List<Path> parts(final Path parts) throws IOException {
-        final List<Path> out = new ArrayList<>();
-        try (final DirectoryStream<Path> files = Files.newDirectoryStream(parts, "*" + PART_SUFFIX)) {
-            files.forEach(out::add);
-        }
-
-        out.sort(null);
-        return out;
-    }
-
     public static void stitch(final Path parts, final List<Section> closing, final Path report) throws IOException {
         final List<Path> files = parts(parts);
         final Path temporary = report.resolveSibling(report.getFileName() + ".tmp");
@@ -72,24 +62,14 @@ public final class ReportFiles {
         Files.move(temporary, report, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
-    private static void write(final List<Path> files, final List<Section> closing, final OutputStream out) throws IOException {
-        for (final Path file : files) {
-            final Report part;
-            try (final InputStream in = Files.newInputStream(file)) {
-                part = Report.parseFrom(in);
-            }
-
-            final Report.Builder kept = Report.newBuilder().setFormatVersion(FORMAT_VERSION);
-            for (final Section section : part.getSectionsList()) {
-                if (!section.getId().startsWith("_")) {
-                    kept.addSections(section);
-                }
-            }
-
-            kept.build().writeTo(out);
+    static List<Path> parts(final Path parts) throws IOException {
+        final List<Path> out = new ArrayList<>();
+        try (final DirectoryStream<Path> files = Files.newDirectoryStream(parts, "*" + PART_SUFFIX)) {
+            files.forEach(out::add);
         }
 
-        Report.newBuilder().setFormatVersion(FORMAT_VERSION).addAllSections(closing).build().writeTo(out);
+        out.sort(null);
+        return out;
     }
 
     static boolean recover(final Path parts, final Path report) throws IOException {
@@ -137,5 +117,29 @@ public final class ReportFiles {
         }
 
         Files.delete(parts);
+    }
+
+    private static void write(
+        final List<Path> files,
+        final List<Section> closing,
+        final OutputStream out
+    ) throws IOException {
+        for (final Path file : files) {
+            final Report part;
+            try (final InputStream in = Files.newInputStream(file)) {
+                part = Report.parseFrom(in);
+            }
+
+            final Report.Builder kept = Report.newBuilder().setFormatVersion(FORMAT_VERSION);
+            for (final Section section : part.getSectionsList()) {
+                if (!section.getId().startsWith("_")) {
+                    kept.addSections(section);
+                }
+            }
+
+            kept.build().writeTo(out);
+        }
+
+        Report.newBuilder().setFormatVersion(FORMAT_VERSION).addAllSections(closing).build().writeTo(out);
     }
 }
