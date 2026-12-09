@@ -1,6 +1,9 @@
 package io.canvasmc.amethyst;
 
+import io.canvasmc.amethyst.environment.ConfigFile;
+import io.canvasmc.amethyst.monitor.NetworkPlatform;
 import io.canvasmc.amethyst.source.SourceResolver;
+import java.nio.file.Path;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
@@ -49,6 +52,29 @@ public interface PlatformImplementation {
     List<String> getPlatformAuthors();
 
     SourceResolver getResolver();
+
+    default List<String> serverMetricNames() {
+        return List.of();
+    }
+
+    default void sampleServerMetrics(final long[] into) {
+    }
+
+    default Path directory() {
+        return Path.of("").toAbsolutePath();
+    }
+
+    default List<ConfigFile> configFiles() {
+        return List.of();
+    }
+
+    default List<String> hiddenConfigPaths() {
+        return List.of();
+    }
+
+    default NetworkPlatform<?, ?> network() {
+        return NetworkPlatform.NONE;
+    }
 
     final class Holder {
         @Nullable
