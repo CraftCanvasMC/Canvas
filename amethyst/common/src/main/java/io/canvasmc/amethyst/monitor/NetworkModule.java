@@ -86,8 +86,7 @@ public final class NetworkModule<C, P> implements ProfilerModule {
 
             final long handle = traffic.lastHandle;
             if (!context.keeps(handle)) {
-                // TODO - add a reset func instead of just adding to an empty row
-                traffic.drainInto(new Row());
+                traffic.resetCounts();
             }
             else {
                 final Row row = rows.computeIfAbsent(handle, (_) -> new Row());

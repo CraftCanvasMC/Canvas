@@ -40,7 +40,7 @@ public final class ConnectionTraffic<C> {
     }
 
     /// Adds the counts since the previous drain to the row and resets them
-    void drainInto(final NetworkModule.Row row) {
+    public void drainInto(final NetworkModule.Row row) {
         row.bytesIn += bytesIn.sumThenReset();
         row.bytesOut += bytesOut.sumThenReset();
         row.packetsIn += packetsIn.sumThenReset();
@@ -49,6 +49,16 @@ public final class ConnectionTraffic<C> {
             if (types.get(type) != 0L) {
                 row.types.addTo(type, types.getAndSet(type, 0L));
             }
+        }
+    }
+
+    public void resetCounts() {
+        bytesIn.reset();
+        bytesOut.reset();
+        packetsIn.reset();
+        packetsOut.reset();
+        for (int type = 0; type < MAX_TYPES; type++) {
+            types.getAndSet(type, 0L);
         }
     }
 }
