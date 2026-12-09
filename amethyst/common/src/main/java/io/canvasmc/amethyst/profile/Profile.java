@@ -1,0 +1,437 @@
+package io.canvasmc.amethyst.profile;
+
+import com.google.protobuf.MessageLite;
+import io.canvasmc.amethyst.PlatformImplementation;
+import io.canvasmc.amethyst.ProfileClock;
+import io.canvasmc.amethyst.ProfilerException;
+import io.canvasmc.amethyst.attribution.ThreadIntervals;
+import io.canvasmc.amethyst.hooks.HookSession;
+import io.canvasmc.amethyst.hooks.ProfilerHooks;
+import io.canvasmc.amethyst.module.ModuleContext;
+import io.canvasmc.amethyst.module.ModuleRegistry;
+import io.canvasmc.amethyst.module.Part;
+import io.canvasmc.amethyst.module.ProfilerModule;
+import io.canvasmc.amethyst.monitor.NetworkModule;
+import io.canvasmc.amethyst.proto.Metadata;
+import io.canvasmc.amethyst.proto.PartInfo;
+import io.canvasmc.amethyst.proto.Report;
+import io.canvasmc.amethyst.proto.Settings;
+import io.canvasmc.amethyst.sampler.Sampler;
+import io.canvasmc.amethyst.sampler.SamplerSettings;
+import io.canvasmc.amethyst.sampler.async.AsyncProfilerControl;
+import io.canvasmc.amethyst.timeline.TimelineRecorder;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import org.jetbrains.annotations.Unmodifiable;
+import org.jspecify.annotations.Nullable;
+
+public final class Profile {
+
+    private static final AtomicReference<@Nullable Profile> ACTIVE = new AtomicReference<>();
+    private static final DateTimeFormatter FILE_DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
+
+    private final PlatformImplementation platform;
+    private final ProfileSettings settings;
+    private final ProfileClock clock = ProfileClock.now();
+    private final List<ProfilerModule> modules;
+    private final TimelineRecorder timeline;
+
+    @Nullable
+    private final Sampler sampler;
+    private final HookSession session;
+    private final Context context = new Context();
+    private final Path report;
+    private final Path parts;
+    private final ScheduledExecutorService thread;
+    private final AtomicBoolean stopping = new AtomicBoolean();
+    private final CompletableFuture<Path> finished = new CompletableFuture<>();
+
+    // only touched on the profile thread once started
+    private int partIndex;
+    private long partStart;
+
+    @Nullable
+    private Path jfr;
+
+    @Nullable
+    private String cpuEngine;
+    private boolean samplerFailed;
+
+    private Profile(final PlatformImplementation platform, final ProfileSettings settings) {
+        this.platform = platform;
+        this.settings = settings;
+        this.modules = new ArrayList<>(ModuleRegistry.create(platform, settings.without()));
+        this.timeline = new TimelineRecorder(clock, settings.sectionShift(), settings.focus());
+        this.sampler = settings.sampler() == null
+            ? null
+            : new Sampler(settings.sampler(), clock, platform.getResolver());
+        this.session = new HookSession(timeline, sampler, settings.metricInterval().toNanos());
+        this.partStart = clock.startNano();
+
+        // note: not SDF, this is threadsafe, no need for sync
+        final String date = FILE_DATE.format(
+            Instant.ofEpochSecond(0L, clock.startEpochNanos()).atZone(ZoneId.systemDefault())
+        );
+
+        Path report = settings.directory().resolve("amethyst-" + date + ".report");
+        for (int copy = 2; Files.exists(report); copy++) {
+            report = settings.directory().resolve("amethyst-" + date + "-" + copy + ".report");
+        }
+
+        this.report = report;
+        this.parts = settings.directory().resolve("." + report.getFileName().toString().replace(".report", ".parts"));
+        this.thread = Executors.newSingleThreadScheduledExecutor((task) -> {
+            final Thread out = new Thread(task, "Amethyst Profiler");
+            out.setDaemon(true);
+            out.setPriority(Thread.NORM_PRIORITY - 1);
+            return out;
+        });
+    }
+
+    @Nullable
+    public static Profile active() {
+        return ACTIVE.get();
+    }
+
+    public static Profile start(final PlatformImplementation platform, final ProfileSettings settings) {
+        final Profile profile = new Profile(platform, settings);
+        if (!ACTIVE.compareAndSet(null, profile)) {
+            profile.thread.shutdownNow();
+            throw new ProfilerException("A profile is already running");
+        }
+
+        try {
+            // we are allowed to start now, begin
+            profile.begin();
+        } catch (final RuntimeException | IOException thrown) {
+            profile.abort();
+            ACTIVE.compareAndSet(profile, null);
+            throw thrown instanceof ProfilerException profiler
+                ? profiler
+                : new ProfilerException("The profile couldn't start: " + thrown.getMessage(), thrown);
+        }
+
+        return profile;
+    }
+
+    private void begin() throws IOException {
+        Files.createDirectories(parts);
+
+        // modules start first
+        modules.removeIf((module) -> {
+            try {
+                module.start(context);
+                return false;
+            } catch (final RuntimeException thrown) {
+                context.warn("The " + module.id() + " module couldn't start and was left out: " + thrown.getMessage());
+                return true;
+            }
+        });
+
+        if (sampler != null) {
+            jfr = jfr(0);
+            cpuEngine = sampler.start(jfr, List.of(), context::warn);
+        }
+
+        // TODO - replace this with something better
+        for (final ProfilerModule module : modules) {
+            if (module instanceof NetworkModule<?, ?> network) {
+                session.setupNetwork(network);
+            }
+        }
+
+        // install the session
+        ProfilerHooks.install(session);
+
+        final long metric = settings.metricInterval().toNanos();
+        final long part = settings.partInterval().toNanos();
+
+        // schedule samples and part rotation
+        thread.scheduleAtFixedRate(this::sample, metric, metric, TimeUnit.NANOSECONDS);
+        thread.scheduleAtFixedRate(() -> writePart(false), part, part, TimeUnit.NANOSECONDS);
+
+        // if timeout is set, we need to schedule the timeout
+        if (settings.timeout().isPositive()) {
+            thread.schedule(
+                () -> stop(Metadata.StopReason.STOP_REASON_TIMEOUT),
+                settings.timeout().toNanos(),
+                TimeUnit.NANOSECONDS
+            );
+        }
+    }
+
+    // undo a start that failed half way
+    private void abort() {
+        ProfilerHooks.uninstall(session);
+        thread.shutdownNow();
+        if (sampler != null && sampler.running()) {
+            sampler.stop();
+        }
+
+        modules.forEach((module) -> module.close(context));
+        try {
+            ReportFiles.delete(parts);
+        } catch (final IOException ignored) {
+            // the parts folder is empty, recovery skips it
+        }
+    }
+
+    public CompletableFuture<Path> stop(final Metadata.StopReason reason) {
+        if (stopping.compareAndSet(false, true)) {
+            thread.execute(() -> finish(reason));
+        }
+
+        return finished;
+    }
+
+    public boolean stopping() {
+        return stopping.get();
+    }
+
+    public ProfileClock clock() {
+        return clock;
+    }
+
+    public ProfileSettings settings() {
+        return settings;
+    }
+
+    @Unmodifiable
+    public List<String> warnings() {
+        return context.warnings();
+    }
+
+    private void sample() {
+        if (stopping.get()) {
+            return;
+        }
+
+        final long now = System.nanoTime();
+        for (final ProfilerModule module : modules) {
+            try {
+                module.sample(context, now);
+            } catch (final Throwable thrown) {
+                context.warn("The " + module.id() + " module failed to sample: " + thrown);
+            }
+        }
+    }
+
+    private void writePart(final boolean last) {
+        if (stopping.get() && !last) {
+            return;
+        }
+
+        final long now = System.nanoTime();
+        final Part part = new Part(partIndex, partStart, now, last);
+        final Report.Builder out = Report.newBuilder().setFormatVersion(ReportFiles.FORMAT_VERSION)
+            .addSections(ReportFiles.section(
+                "_part", PartInfo.newBuilder()
+                    .setIndex(part.index())
+                    .setFromUs(clock.sinceStartUs(part.fromNano()))
+                    .setToUs(clock.sinceStartUs(part.toNano()))
+                    .build()
+            ));
+
+        if (sampler != null && !samplerFailed) {
+            samples(out, now, last);
+        }
+
+        out.addSections(ReportFiles.section("timeline", timeline.write()));
+        for (final ProfilerModule module : modules) {
+            try {
+                final MessageLite written = module.write(context, part);
+                if (written != null) {
+                    out.addSections(ReportFiles.section(module.id(), written));
+                }
+            } catch (final Throwable thrown) {
+                context.warn("The " + module.id() + " module failed to write part " + part.index() + ": " + thrown);
+            }
+        }
+
+        try {
+            ReportFiles.writePart(parts, part.index(), out.build());
+        } catch (final IOException ioe) {
+            context.warn("Couldn't write part " + part.index() + ": " + ioe.getMessage());
+        }
+
+        partIndex++;
+        partStart = now;
+    }
+
+    // ends the recording of this part, continues into the next one unless it's the last, and reads it
+    private void samples(final Report.Builder out, final long now, final boolean last) {
+        final Sampler sampler = this.sampler;
+        final Path recorded = jfr;
+        if (sampler == null || recorded == null) {
+            return;
+        }
+
+        try {
+            if (last) {
+                // stop sampler, dont rotate
+                sampler.stop();
+            }
+            else {
+                jfr = jfr(partIndex + 1);
+                sampler.rotate(jfr, context::warn);
+            }
+        } catch (final ProfilerException thrown) {
+            context.warn("The sampler stopped early: " + thrown.getMessage());
+            samplerFailed = true;
+            if (sampler.running()) {
+                try {
+                    sampler.stop();
+                } catch (final ProfilerException ignored) {
+                    // already stopped
+                }
+            }
+        }
+
+        try {
+            sampler.read(
+                recorded,
+                session.threads().stream().map(ThreadIntervals::view).toList(),
+                timeline.keepHandle()
+            );
+            out.addSections(ReportFiles.section("samples", sampler.write()));
+        } catch (final ProfilerException thrown) {
+            context.warn("Couldn't read the samples of part " + partIndex + ": " + thrown.getMessage());
+        }
+
+        // samples of the next part are all after now
+        for (final ThreadIntervals intervals : session.threads()) {
+            intervals.wipe(now);
+        }
+
+        try {
+            Files.deleteIfExists(recorded);
+        } catch (final IOException ignored) {
+            // the parts folder goes at the end anyway
+        }
+    }
+
+    private void finish(final Metadata.StopReason reason) {
+        try {
+            // no hooks touch anything from here on
+            ProfilerHooks.uninstall(session);
+            for (final ProfilerModule module : modules) {
+                try {
+                    module.stop(context);
+                } catch (final Throwable thrown) {
+                    context.warn("The " + module.id() + " module failed to stop: " + thrown);
+                }
+            }
+
+            writePart(true);
+            for (final ProfilerModule module : modules) {
+                try {
+                    module.close(context);
+                } catch (final Throwable thrown) {
+                    context.warn("The " + module.id() + " module failed to close: " + thrown);
+                }
+            }
+
+            // now we need to stitch, delete, and complete
+            final long end = System.nanoTime();
+            ReportFiles.stitch(parts, List.of(ReportFiles.section("metadata", metadata(reason, end))), report);
+            ReportFiles.delete(parts);
+            finished.complete(report);
+        } catch (final IOException | RuntimeException thrown) {
+            finished.completeExceptionally(thrown);
+        } finally {
+            ACTIVE.compareAndSet(this, null);
+            thread.shutdown();
+        }
+    }
+
+    private Metadata metadata(final Metadata.StopReason reason, final long end) {
+        final long startMillis = clock.startEpochNanos() / 1_000_000L;
+        final Settings.Builder recorded = Settings.newBuilder()
+            .setTimeoutMs(settings.timeout().toMillis())
+            .setMetricIntervalMs(settings.metricInterval().toMillis())
+            .setPartIntervalMs(settings.partInterval().toMillis());
+        final SamplerSettings sampled = settings.sampler();
+        if (sampled != null) {
+            recorded.setCpuIntervalNs(sampled.cpuInterval().toNanos())
+                .setWallIntervalNs(sampled.wallInterval().toNanos())
+                .setAllocationEnabled(sampled.allocation())
+                .setAllocationInterval(sampled.allocationInterval())
+                .setLockEnabled(sampled.lock())
+                .setLockThresholdNs(sampled.lockThreshold().toNanos());
+        }
+
+        final Metadata.Builder out = Metadata.newBuilder()
+            .setStartEpochMillis(startMillis)
+            .setEndEpochMillis(startMillis + TimeUnit.NANOSECONDS.toMillis(end - clock.startNano()))
+            .setDurationUs(clock.sinceStartUs(end))
+            .setStartNanoTime(clock.startNano())
+            .setPlatformName(platform.getPlatformName())
+            .setPlatformVersion(platform.getPlatformVer())
+            .setMode(settings.focus() == null ? Metadata.Mode.MODE_ALL : Metadata.Mode.MODE_AREA)
+            .setSettings(recorded)
+            .setStartedBy(settings.startedBy())
+            .setStopReason(reason)
+            .addAllWarnings(context.warnings())
+            .addAllModules(modules.stream().map(ProfilerModule::id).toList())
+            .setParts(partIndex);
+
+        if (sampler != null) {
+            out.setAsyncProfilerVersion(AsyncProfilerControl.version());
+        }
+
+        if (cpuEngine != null) {
+            out.setCpuEngine(cpuEngine);
+        }
+
+        if (settings.focus() != null) {
+            out.setFocusArea(settings.focus().toProto()).addAllFocusChain(timeline.focusChain());
+        }
+
+        return out.build();
+    }
+
+    private Path jfr(final int part) {
+        return parts.resolve(String.format("%05d", part) + ".jfr");
+    }
+
+    private final class Context implements ModuleContext {
+        private final Set<String> warnings = Collections.synchronizedSet(new LinkedHashSet<>());
+
+        @Override
+        public ProfileClock clock() {
+            return clock;
+        }
+
+        @Override
+        public void warn(final String message) {
+            warnings.add(message);
+        }
+
+        @Override
+        public boolean keeps(final long handle) {
+            return timeline.keeps(handle);
+        }
+
+        @Unmodifiable
+        private List<String> warnings() {
+            synchronized (warnings) {
+                return List.copyOf(warnings);
+            }
+        }
+    }
+}

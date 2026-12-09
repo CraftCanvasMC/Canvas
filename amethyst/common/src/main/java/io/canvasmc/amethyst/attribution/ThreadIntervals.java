@@ -41,7 +41,7 @@ public final class ThreadIntervals {
     }
 
     // drops what no sample at or after the time needs, the entry in effect at that time stays
-    public synchronized void prune(final long nanoTime) {
+    public synchronized void wipe(final long nanoTime) {
         int drop = 0;
         while (drop + 1 < times.size() && times.getLong(drop + 1) <= nanoTime) {
             drop++;
