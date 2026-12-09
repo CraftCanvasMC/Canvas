@@ -7,7 +7,9 @@ import java.util.List;
 /**
  * Distinct values in insertion order, each with a stable index. Every table in the report should use this
  *
- * @param <T> the generic type
+ * @param <T>
+ *     the generic type
+ *
  * @author dueris
  */
 public final class IndexTable<T> {
