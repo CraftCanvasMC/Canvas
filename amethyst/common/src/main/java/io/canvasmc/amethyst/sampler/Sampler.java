@@ -11,10 +11,14 @@ import it.unimi.dsi.fastutil.longs.LongPredicate;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 
 public final class Sampler {
+
+    private final Set<Thread> gameThreads = ConcurrentHashMap.newKeySet();
     private final SamplerSettings settings;
     private final JfrSampleReader reader;
 
@@ -34,27 +38,58 @@ public final class Sampler {
     }
 
     @Nullable
-    public String start(final Path jfr, final Collection<Thread> gameThreads, final Consumer<String> warn) {
+    public synchronized String start(final Path jfr, final Collection<Thread> gameThreads, final Consumer<String> warn) {
         if (running) {
             throw new ProfilerException("The sampler is already running");
         }
+
+        // start the engine and mark running
         engine = AsyncProfilerControl.start(settings, jfr, warn);
         running = true;
+
+        // add game threads
         for (final Thread thread : gameThreads) {
             addGameThread(thread);
         }
+
         return engine;
     }
 
-    public void addGameThread(final Thread thread) {
+    public synchronized void addGameThread(final Thread thread) {
         if (!running) {
-            throw new ProfilerException("The sampler isn't running");
+            return;
         }
+        gameThreads.add(thread);
         AsyncProfilerControl.addThread(thread);
         reader.addGameThread(thread.threadId());
     }
 
-    public void stop() {
+    /**
+     * Finishes the current recording and continues into a new file
+     *
+     * @param next
+     *     the file the recording continues in
+     * @param warn
+     *     gets the engines that couldn't restart
+     */
+    public synchronized void rotate(final Path next, final Consumer<String> warn) {
+        if (!running) {
+            throw new ProfilerException("The sampler isn't running");
+        }
+
+        // TODO - log rotation to console?
+        AsyncProfilerControl.stop();
+        engine = AsyncProfilerControl.start(settings, next, warn);
+        for (final Thread thread : gameThreads) {
+            if (thread.isAlive()) {
+                AsyncProfilerControl.addThread(thread);
+            } else {
+                gameThreads.remove(thread);
+            }
+        }
+    }
+
+    public synchronized void stop() {
         if (!running) {
             throw new ProfilerException("The sampler isn't running");
         }
