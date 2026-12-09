@@ -3,7 +3,7 @@ package io.canvasmc.amethyst;
 import java.time.Instant;
 
 /**
- * When a profile starts, on both clocks. Every {@code *_us} time in a report is relative to the start nanos
+ * When a profile starts, on both clocks. Every {@code *_micros} time in a report is relative to the start nanos
  *
  * @param startNano
  *     nanotime at the start
@@ -20,7 +20,7 @@ public record ProfileClock(long startNano, long startEpochNanos) {
     }
 
     /// @return microseconds since the start
-    public long sinceStartUs(final long nanoTime) {
+    public long sinceStartMicros(final long nanoTime) {
         return (nanoTime - startNano) / 1000L;
     }
 }

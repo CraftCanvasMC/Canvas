@@ -75,7 +75,7 @@ public final class NetworkModule<C, P> implements ProfilerModule {
 
     @Override
     public void sample(final ModuleContext context, final long nanoTime) {
-        final long timeUs = context.clock().sinceStartUs(nanoTime);
+        final long timeMicros = context.clock().sinceStartMicros(nanoTime);
         final Long2ObjectSortedMap<Row> rows = new Long2ObjectAVLTreeMap<>();
         for (final Iterator<ConnectionTraffic<C>> iterator = connections.iterator(); iterator.hasNext(); ) {
             final ConnectionTraffic<C> traffic = iterator.next();
@@ -105,7 +105,7 @@ public final class NetworkModule<C, P> implements ProfilerModule {
         for (final Long2ObjectMap.Entry<Row> entry : rows.long2ObjectEntrySet()) {
             final Row row = entry.getValue();
             final NetworkSample.Builder sample = NetworkSample.newBuilder()
-                .setTimeUs(timeUs)
+                .setTimeMicros(timeMicros)
                 .setHandle(entry.getLongKey())
                 .setBytesIn(row.bytesIn)
                 .setBytesOut(row.bytesOut)
