@@ -2,7 +2,9 @@ package io.canvasmc.amethyst.table;
 
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import java.util.Collections;
 import java.util.List;
+import org.jetbrains.annotations.UnmodifiableView;
 
 /**
  * Distinct values in insertion order, each with a stable index. Every table in the report should use this
@@ -35,8 +37,9 @@ public final class IndexTable<T> {
     }
 
     // the values added since the last call
+    @UnmodifiableView
     public List<T> unwritten() {
-        final List<T> fresh = values.subList(written, values.size());
+        final List<T> fresh = Collections.unmodifiableList(values.subList(written, values.size()));
         written = values.size();
         return fresh;
     }

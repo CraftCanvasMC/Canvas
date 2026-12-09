@@ -9,6 +9,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.jetbrains.annotations.Range;
+import org.jetbrains.annotations.Unmodifiable;
+import org.jetbrains.annotations.VisibleForTesting;
 
 /**
  * The machines CPUs: the model, and on linux every online logical cpu with its core, socket and cache ids, etc
@@ -20,7 +23,13 @@ import java.util.Map;
  * @param cpus
  *     the online logical cpus by id, empty when not linux
  */
-public record CpuTopology(String model, int physicalCores, List<LogicalCpu> cpus) {
+public record CpuTopology(
+    String model,
+    @Range(from = 1, to = Integer.MAX_VALUE)
+    int physicalCores,
+    @Unmodifiable
+    List<LogicalCpu> cpus
+) {
     public static final int UNKNOWN = -1;
 
     public static final String OS = System.getProperty("os.name", "unknown");
@@ -70,7 +79,8 @@ public record CpuTopology(String model, int physicalCores, List<LogicalCpu> cpus
         return out.toString();
     }
 
-    static CpuTopology readLinux(final Path sysCpu, final Path cpuInfo) {
+    @VisibleForTesting
+    public static CpuTopology readLinux(final Path sysCpu, final Path cpuInfo) {
         final String model = HostProbe.lines(cpuInfo).stream()
             .filter((line) -> line.startsWith("model name"))
             .map((line) -> line.substring(line.indexOf(':') + 1).trim())
