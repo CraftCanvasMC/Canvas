@@ -1,0 +1,143 @@
+package io.canvasmc.amethyst.environment;
+
+import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * The machines CPUs: the model, and on linux every online logical cpu with its core, socket and cache ids, etc
+ *
+ * @param model
+ *     the cpu model name, "unknown" if the os doesnt say
+ * @param physicalCores
+ *     distinct cores over every socket, the logical count when unknown
+ * @param cpus
+ *     the online logical cpus by id, empty when not linux
+ */
+public record CpuTopology(String model, int physicalCores, List<LogicalCpu> cpus) {
+    public static final int UNKNOWN = -1;
+
+    public static final String OS = System.getProperty("os.name", "unknown");
+    public static final boolean IS_LINUX = OS.toLowerCase(Locale.ROOT).contains("linux");
+    public static final boolean IS_MAC = OS.toLowerCase(Locale.ROOT).contains("mac");
+
+    private static final Path SYS_CPU = Path.of("/sys/devices/system/cpu");
+    private static final Path CPU_INFO = Path.of("/proc/cpuinfo");
+
+    public static boolean available() {
+        return IS_LINUX;
+    }
+
+    public static CpuTopology read() {
+        if (IS_LINUX) {
+            return readLinux(SYS_CPU, CPU_INFO);
+        }
+
+        final int logical = Runtime.getRuntime().availableProcessors();
+        if (IS_MAC) {
+            final String model = HostProbe.exec("sysctl", "-n", "machdep.cpu.brand_string");
+            final long physical = HostProbe.parse(HostProbe.exec("sysctl", "-n", "hw.physicalcpu"), logical);
+            return new CpuTopology(model == null ? "unknown" : model, (int) physical, List.of());
+        }
+
+        return new CpuTopology("unknown", logical, List.of());
+    }
+
+    public String report() {
+        final StringBuilder out = new StringBuilder("CPU Model: ").append(model).append('\n')
+            .append("====================================\n")
+            .append(String.format(Locale.ROOT, "%-5s %-6s %-7s %s%n", "CPU", "CORE", "SOCKET", "L1d:L1i:L2:L3"));
+        for (final LogicalCpu cpu : cpus) {
+            out.append(String.format(
+                Locale.ROOT,
+                "%-5d %-6s %-7s %s:%s:%s:%s%n",
+                cpu.id(),
+                id(cpu.core()),
+                id(cpu.socket()),
+                id(cpu.l1d()),
+                id(cpu.l1i()),
+                id(cpu.l2()),
+                id(cpu.l3())
+            ));
+        }
+
+        return out.toString();
+    }
+
+    static CpuTopology readLinux(final Path sysCpu, final Path cpuInfo) {
+        final String model = HostProbe.lines(cpuInfo).stream()
+            .filter((line) -> line.startsWith("model name"))
+            .map((line) -> line.substring(line.indexOf(':') + 1).trim())
+            .findFirst()
+            .orElse("unknown");
+
+        final List<LogicalCpu> cpus = new ArrayList<>();
+        for (final int id : online(sysCpu)) {
+            final Path cpu = sysCpu.resolve("cpu" + id);
+            final Map<String, Integer> caches = new HashMap<>();
+            try (final DirectoryStream<Path> indexes = Files.newDirectoryStream(cpu.resolve("cache"), "index*")) {
+                for (final Path index : indexes) {
+                    caches.put(
+                        HostProbe.firstLine(index.resolve("level")) + HostProbe.firstLine(index.resolve("type")),
+                        readInt(index.resolve("id"))
+                    );
+                }
+            } catch (final IOException ignored) {
+                // no cache info for this cpu
+            }
+
+            cpus.add(new LogicalCpu(
+                id, readInt(cpu.resolve("topology/core_id")), readInt(cpu.resolve("topology/physical_package_id")),
+                caches.getOrDefault("1Data", UNKNOWN), caches.getOrDefault("1Instruction", UNKNOWN),
+                caches.getOrDefault("2Unified", UNKNOWN), caches.getOrDefault("3Unified", UNKNOWN)
+            ));
+        }
+
+        final long cores = cpus.stream()
+            .filter((cpu) -> cpu.core() != UNKNOWN)
+            .map((cpu) -> cpu.socket() + ":" + cpu.core())
+            .distinct()
+            .count();
+        return new CpuTopology(model, cores == 0L ? cpus.size() : (int) cores, List.copyOf(cpus));
+    }
+
+    private static List<Integer> online(final Path sysCpu) {
+        final String online = HostProbe.firstLine(sysCpu.resolve("online"));
+        final List<Integer> ids = new ArrayList<>();
+
+        try {
+            for (final String range : online == null ? new String[0] : online.trim().split(",")) {
+                final String[] bounds = range.split("-");
+                for (int id = Integer.parseInt(bounds[0]); id <= Integer.parseInt(bounds[bounds.length - 1]); id++) {
+                    ids.add(id);
+                }
+            }
+        } catch (final NumberFormatException ignored) {
+            ids.clear();
+        }
+
+        if (ids.isEmpty()) {
+            for (int id = 0; id < Runtime.getRuntime().availableProcessors(); id++) {
+                ids.add(id);
+            }
+        }
+
+        return ids;
+    }
+
+    private static int readInt(final Path path) {
+        return (int) HostProbe.parse(HostProbe.firstLine(path), UNKNOWN);
+    }
+
+    private static String id(final int id) {
+        return id == UNKNOWN ? "?" : Integer.toString(id);
+    }
+
+    public record LogicalCpu(int id, int core, int socket, int l1d, int l1i, int l2, int l3) { }
+}
