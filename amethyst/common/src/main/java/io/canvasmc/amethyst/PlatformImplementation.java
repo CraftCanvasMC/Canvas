@@ -5,6 +5,7 @@ import io.canvasmc.amethyst.monitor.NetworkPlatform;
 import io.canvasmc.amethyst.source.SourceResolver;
 import java.nio.file.Path;
 import java.util.List;
+import org.jetbrains.annotations.Unmodifiable;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -49,10 +50,12 @@ public interface PlatformImplementation {
 
     String getPlatformName();
 
+    @Unmodifiable
     List<String> getPlatformAuthors();
 
     SourceResolver getResolver();
 
+    @Unmodifiable
     default List<String> serverMetricNames() {
         return List.of();
     }
@@ -64,10 +67,12 @@ public interface PlatformImplementation {
         return Path.of("").toAbsolutePath();
     }
 
+    @Unmodifiable
     default List<ConfigFile> configFiles() {
         return List.of();
     }
 
+    @Unmodifiable
     default List<String> hiddenConfigPaths() {
         return List.of();
     }

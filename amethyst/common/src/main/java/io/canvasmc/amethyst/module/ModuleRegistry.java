@@ -42,6 +42,7 @@ public final class ModuleRegistry {
      * @throws IllegalArgumentException
      *     naming an id that doesn't exist, with the ones that do
      */
+    @Unmodifiable
     public static List<ProfilerModule> create(final PlatformImplementation platform, final Collection<String> without) {
         final List<String> left = new ObjectArrayList<>();
         for (final String id : without) {

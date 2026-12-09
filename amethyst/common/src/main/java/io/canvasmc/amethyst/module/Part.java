@@ -1,5 +1,7 @@
 package io.canvasmc.amethyst.module;
 
+import org.jetbrains.annotations.Range;
+
 /**
  * A part of a profile. Long profiles are written in parts so memory doesnt constantly climb
  *
@@ -12,7 +14,13 @@ package io.canvasmc.amethyst.module;
  * @param last
  *     the profile stopped, this is the final part
  */
-public record Part(int index, long fromNano, long toNano, boolean last) {
+public record Part(
+    @Range(from = 0, to = Integer.MAX_VALUE)
+    int index,
+    long fromNano,
+    long toNano,
+    boolean last
+) {
     public boolean first() {
         return index == 0;
     }

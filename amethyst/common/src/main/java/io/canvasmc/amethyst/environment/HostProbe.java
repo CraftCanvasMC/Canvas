@@ -5,9 +5,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
 
 @SuppressWarnings("SameParameterValue")
+@ApiStatus.Internal
 public final class HostProbe {
 
     private HostProbe() {

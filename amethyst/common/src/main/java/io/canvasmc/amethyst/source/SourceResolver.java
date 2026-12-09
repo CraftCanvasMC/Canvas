@@ -1,6 +1,7 @@
 package io.canvasmc.amethyst.source;
 
 import java.util.List;
+import org.jetbrains.annotations.Unmodifiable;
 
 /**
  * The source resolver for Amethyst. Used for identifying plugins and mods and their sources from their class name
@@ -23,6 +24,7 @@ public interface SourceResolver {
     /**
      * @return EVERY source the platform knows about, even if the code isnt sampled
      */
+    @Unmodifiable
     List<SourceInfo> known();
 
     /**

@@ -5,10 +5,12 @@ import io.canvasmc.amethyst.monitor.NetworkModule;
 import io.canvasmc.amethyst.proto.SampleSet;
 import io.canvasmc.amethyst.sampler.Sampler;
 import io.canvasmc.amethyst.timeline.TimelineRecorder;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import org.jetbrains.annotations.UnmodifiableView;
 import org.jspecify.annotations.Nullable;
 
 public final class HookSession {
@@ -69,8 +71,9 @@ public final class HookSession {
         this.network = network;
     }
 
+    @UnmodifiableView
     public List<ThreadIntervals> threads() {
-        return threads;
+        return Collections.unmodifiableList(threads);
     }
 
     public long metricIntervalNs() {
