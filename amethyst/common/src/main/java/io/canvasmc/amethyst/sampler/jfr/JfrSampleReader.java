@@ -18,7 +18,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import one.jfr.JfrReader;
 import one.jfr.event.AllocationSample;
 import one.jfr.event.ContendedLock;
@@ -102,8 +101,7 @@ public final class JfrSampleReader {
                     // state, cpu samples are always the default one
                     case ExecutionSample sample when sample.threadState != defaultState ->
                         record(reader, wall, sample, sample.samples() * wallIntervalNanos, -1);
-                    case ExecutionSample sample ->
-                        record(reader, cpu, sample, sample.samples() * cpuIntervalNanos, -1);
+                    case ExecutionSample sample -> record(reader, cpu, sample, sample.samples() * cpuIntervalNanos, -1);
                     case AllocationSample sample ->
                         record(reader, allocation, sample, sample.value(), stacks.className(reader, sample.classId));
                     case ContendedLock sample -> {
