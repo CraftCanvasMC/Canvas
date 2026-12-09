@@ -38,7 +38,11 @@ public final class Sampler {
     }
 
     @Nullable
-    public synchronized String start(final Path jfr, final Collection<Thread> gameThreads, final Consumer<String> warn) {
+    public synchronized String start(
+        final Path jfr,
+        final Collection<Thread> gameThreads,
+        final Consumer<String> warn
+    ) {
         if (running) {
             throw new ProfilerException("The sampler is already running");
         }
@@ -83,7 +87,8 @@ public final class Sampler {
         for (final Thread thread : gameThreads) {
             if (thread.isAlive()) {
                 AsyncProfilerControl.addThread(thread);
-            } else {
+            }
+            else {
                 gameThreads.remove(thread);
             }
         }
