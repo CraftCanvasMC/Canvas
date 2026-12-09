@@ -276,15 +276,6 @@ public final class TimelineRecorder implements RegionListener {
         return false;
     }
 
-    private static boolean contains(final long[] sections, final long section) {
-        for (final long owned : sections) {
-            if (owned == section) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private MetricRow.Builder metricRow(final long timeUs, final long handle, final Object2LongMap<String> metrics) {
         final int[] indices = new int[metrics.size()];
         final long[] values = new long[metrics.size()];
@@ -311,6 +302,15 @@ public final class TimelineRecorder implements RegionListener {
         }
 
         return row;
+    }
+
+    private static boolean contains(final long[] sections, final long section) {
+        for (final long owned : sections) {
+            if (owned == section) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static RegionSections sections(final long handle, final long[] sections) {
