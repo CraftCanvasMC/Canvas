@@ -58,27 +58,6 @@ public record CpuTopology(
         return new CpuTopology("unknown", logical, List.of());
     }
 
-    public String report() {
-        final StringBuilder out = new StringBuilder("CPU Model: ").append(model).append('\n')
-            .append("====================================\n")
-            .append(String.format(Locale.ROOT, "%-5s %-6s %-7s %s%n", "CPU", "CORE", "SOCKET", "L1d:L1i:L2:L3"));
-        for (final LogicalCpu cpu : cpus) {
-            out.append(String.format(
-                Locale.ROOT,
-                "%-5d %-6s %-7s %s:%s:%s:%s%n",
-                cpu.id(),
-                id(cpu.core()),
-                id(cpu.socket()),
-                id(cpu.l1d()),
-                id(cpu.l1i()),
-                id(cpu.l2()),
-                id(cpu.l3())
-            ));
-        }
-
-        return out.toString();
-    }
-
     @VisibleForTesting
     public static CpuTopology readLinux(final Path sysCpu, final Path cpuInfo) {
         final String model = HostProbe.lines(cpuInfo).stream()
@@ -115,6 +94,27 @@ public record CpuTopology(
             .distinct()
             .count();
         return new CpuTopology(model, cores == 0L ? cpus.size() : (int) cores, List.copyOf(cpus));
+    }
+
+    public String report() {
+        final StringBuilder out = new StringBuilder("CPU Model: ").append(model).append('\n')
+            .append("====================================\n")
+            .append(String.format(Locale.ROOT, "%-5s %-6s %-7s %s%n", "CPU", "CORE", "SOCKET", "L1d:L1i:L2:L3"));
+        for (final LogicalCpu cpu : cpus) {
+            out.append(String.format(
+                Locale.ROOT,
+                "%-5d %-6s %-7s %s:%s:%s:%s%n",
+                cpu.id(),
+                id(cpu.core()),
+                id(cpu.socket()),
+                id(cpu.l1d()),
+                id(cpu.l1i()),
+                id(cpu.l2()),
+                id(cpu.l3())
+            ));
+        }
+
+        return out.toString();
     }
 
     private static List<Integer> online(final Path sysCpu) {
