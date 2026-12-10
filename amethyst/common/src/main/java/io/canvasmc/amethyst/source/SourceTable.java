@@ -1,5 +1,6 @@
 package io.canvasmc.amethyst.source;
 
+import io.canvasmc.amethyst.AmethystUtils;
 import io.canvasmc.amethyst.PlatformImplementation;
 import io.canvasmc.amethyst.proto.Samples;
 import io.canvasmc.amethyst.table.IndexTable;
@@ -32,8 +33,9 @@ public final class SourceTable {
         try {
             // add all platform sources
             resolver.known().forEach(sources::add);
-        } catch (final Throwable ignored) {
+        } catch (final Throwable thrown) {
             // works without them, they just aren't listed until sampled :rgb_shrug:
+            AmethystUtils.LOGGER.debug("The platform couldn't list its sources", thrown);
         }
     }
 
@@ -48,7 +50,9 @@ public final class SourceTable {
         SourceInfo source;
         try {
             source = resolver.identify(host);
-        } catch (final RuntimeException | LinkageError ignored) {
+        } catch (final RuntimeException | LinkageError thrown) {
+            // cached below, so this logs once per class
+            AmethystUtils.LOGGER.debug("The platform couldn't identify {}", host, thrown);
             source = null;
         }
 

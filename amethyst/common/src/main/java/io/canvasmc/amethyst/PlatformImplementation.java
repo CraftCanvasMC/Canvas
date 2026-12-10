@@ -55,6 +55,10 @@ public interface PlatformImplementation {
 
     SourceResolver sources();
 
+    default long partCycleSeconds() {
+        return 300L;
+    }
+
     @Unmodifiable
     default List<String> serverMetricNames() {
         return List.of();

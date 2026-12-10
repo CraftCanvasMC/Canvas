@@ -1,6 +1,7 @@
 package io.canvasmc.amethyst.profile;
 
 import com.google.protobuf.MessageLite;
+import io.canvasmc.amethyst.AmethystUtils;
 import io.canvasmc.amethyst.PlatformImplementation;
 import io.canvasmc.amethyst.ProfileClock;
 import io.canvasmc.amethyst.ProfilerException;
@@ -40,7 +41,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
 import org.jetbrains.annotations.Unmodifiable;
 import org.jspecify.annotations.Nullable;
 
@@ -133,6 +133,7 @@ public final class Profile {
             // we are allowed to start now, begin
             profile.begin();
         } catch (final RuntimeException | IOException thrown) {
+            AmethystUtils.LOGGER.error("Profile {} couldn't start", profile.report.getFileName(), thrown);
             profile.abort();
             ACTIVE.compareAndSet(profile, null);
             throw thrown instanceof ProfilerException profiler
@@ -140,10 +141,18 @@ public final class Profile {
                 : new ProfilerException("The profile couldn't start: " + thrown.getMessage(), thrown);
         }
 
+        AmethystUtils.LOGGER.info(
+            "Started profile {} for {}, parts every {}s, modules {}, cpu engine {}",
+            profile.report.getFileName(),
+            profile.settings.startedBy(),
+            profile.settings.partInterval().toSeconds(),
+            profile.modules.stream().map(ProfilerModule::id).toList(),
+            profile.cpuEngine == null ? "none" : profile.cpuEngine
+        );
         return profile;
     }
 
-    public static List<Path> recover(final Path directory, final Consumer<String> warn) {
+    public static List<Path> recover(final Path directory) {
         final Profile running = ACTIVE.get();
         final List<Path> leftovers = new ObjectArrayList<>();
         final String glob = "." + FILE_PREFIX + "*" + ReportFiles.PARTS_SUFFIX;
@@ -153,7 +162,7 @@ public final class Profile {
         } catch (final NoSuchFileException ignored) {
             return List.of();
         } catch (final IOException ioe) {
-            warn.accept("Couldn't look for profiles to recover in " + directory + ": " + ioe.getMessage());
+            AmethystUtils.LOGGER.warn("Couldn't look for profiles to recover in {}: {}", directory, ioe.getMessage());
             return List.of();
         }
 
@@ -173,14 +182,17 @@ public final class Profile {
 
             try {
                 if (ReportFiles.recover(parts, report)) {
+                    AmethystUtils.LOGGER.info("Recovered an unfinished profile into {}", report.getFileName());
                     recovered.add(report);
+                }
+                else {
+                    // crashed before its first part, nothing to keep
+                    AmethystUtils.LOGGER.info("Dropped the unfinished profile in {}", parts.getFileName());
                 }
 
                 ReportFiles.delete(parts);
             } catch (final IOException | RuntimeException thrown) {
-                warn.accept(
-                    "Couldn't recover the profile in " + parts + ", its parts are kept: " + thrown.getMessage()
-                );
+                AmethystUtils.LOGGER.warn("Couldn't recover the profile in {}, its parts are kept", parts, thrown);
             }
         }
 
@@ -247,6 +259,7 @@ public final class Profile {
 
     public CompletableFuture<Path> stop(final Metadata.StopReason reason) {
         if (stopping.compareAndSet(false, true)) {
+            AmethystUtils.LOGGER.info("Stopping profile {} ({})", report.getFileName(), reason);
             thread.execute(() -> finish(reason));
         }
 
@@ -327,6 +340,12 @@ public final class Profile {
             ReportFiles.writePart(parts, part.index(), out.build());
         } catch (final IOException ioe) {
             context.warn("Couldn't write part " + part.index() + ": " + ioe.getMessage());
+        }
+
+        if (!last) {
+            final long seconds = TimeUnit.NANOSECONDS.toSeconds(part.toNano() - part.fromNano());
+            final Path name = report.getFileName();
+            AmethystUtils.LOGGER.info("Profiler cycled part {} of {} ({}s)", part.index(), name, seconds);
         }
 
         partIndex++;
@@ -411,8 +430,16 @@ public final class Profile {
             final Section metadata = ReportFiles.section(ReportFiles.METADATA, metadata(reason, end));
             ReportFiles.stitch(parts, List.of(metadata), report);
             ReportFiles.delete(parts);
+            AmethystUtils.LOGGER.info(
+                "Saved profile {} ({} parts, {}s)",
+                report,
+                partIndex,
+                TimeUnit.NANOSECONDS.toSeconds(end - clock.startNano())
+            );
             finished.complete(report);
         } catch (final IOException | RuntimeException thrown) {
+            final String message = "Profile {} couldn't be saved, its parts are kept in {}";
+            AmethystUtils.LOGGER.error(message, report.getFileName(), parts, thrown);
             finished.completeExceptionally(thrown);
         } finally {
             ACTIVE.compareAndSet(this, null);
@@ -505,7 +532,10 @@ public final class Profile {
 
         @Override
         public void warn(final String message) {
-            warnings.add(message);
+            // every warning reaches the console once, repeats only go to the report
+            if (warnings.add(message)) {
+                AmethystUtils.LOGGER.warn(message);
+            }
         }
 
         @Override

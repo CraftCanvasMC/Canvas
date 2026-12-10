@@ -1,5 +1,6 @@
 package io.canvasmc.amethyst.profile;
 
+import io.canvasmc.amethyst.PlatformImplementation;
 import io.canvasmc.amethyst.sampler.SamplerSettings;
 import io.canvasmc.amethyst.timeline.FocusArea;
 import java.nio.file.Path;
@@ -22,7 +23,6 @@ public record ProfileSettings(
     String startedBy
 ) {
     public static final Duration DEFAULT_METRIC_INTERVAL = Duration.ofSeconds(1L);
-    public static final Duration DEFAULT_PART_INTERVAL = Duration.ofMinutes(10L);
 
     public ProfileSettings {
         if (!metricInterval.isPositive()) {
@@ -40,5 +40,10 @@ public record ProfileSettings(
         }
 
         without = List.copyOf(without);
+    }
+
+    // read from the platform each time, never in a constant, so nothing reads it before it is set
+    public static Duration defaultPartInterval(final PlatformImplementation platform) {
+        return Duration.ofSeconds(platform.partCycleSeconds());
     }
 }

@@ -12,6 +12,7 @@ dependencies {
     compileOnly("com.google.code.gson:gson:2.13.2")
     compileOnly("org.yaml:snakeyaml:2.3")
     compileOnly("org.apache.logging.log4j:log4j-api:2.26.0")
+    testImplementation("org.apache.logging.log4j:log4j-api:2.26.0")
 
     testImplementation("org.junit.jupiter:junit-jupiter:6.0.3")
     testImplementation("org.jspecify:jspecify:1.0.0")
