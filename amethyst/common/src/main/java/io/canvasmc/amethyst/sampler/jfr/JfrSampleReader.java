@@ -5,7 +5,6 @@ import io.canvasmc.amethyst.ProfileClock;
 import io.canvasmc.amethyst.attribution.ThreadIntervals;
 import io.canvasmc.amethyst.proto.Samples;
 import io.canvasmc.amethyst.proto.ThreadInfo;
-import io.canvasmc.amethyst.source.SourceResolver;
 import io.canvasmc.amethyst.source.SourceTable;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -58,12 +57,12 @@ public final class JfrSampleReader {
         final ProfileClock clock,
         final long cpuIntervalNanos,
         final long wallIntervalNanos,
-        final SourceResolver sources
+        final SourceTable sources
     ) {
         this.clock = clock;
         this.cpuIntervalNanos = cpuIntervalNanos;
         this.wallIntervalNanos = wallIntervalNanos;
-        this.sources = new SourceTable(sources);
+        this.sources = sources;
         this.stacks = new StackTree(this.sources);
         this.threadIndex.defaultReturnValue(-1);
         this.intervals.defaultReturnValue(ThreadIntervals.View.EMPTY);

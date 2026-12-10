@@ -1,5 +1,10 @@
 package io.canvasmc.amethyst.timeline;
 
+/**
+ * Region lifecycle events from the platform regionizer, called on whatever thread the regionizer does the change on
+ *
+ * @author dueris
+ */
 public interface RegionListener {
 
     void created(final String world, final long handle, final long[] sections);
