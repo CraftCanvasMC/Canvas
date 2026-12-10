@@ -13,6 +13,8 @@ import org.jetbrains.annotations.Range;
  *     the nanos the part ended at
  * @param last
  *     the profile stopped, this is the final part
+ *
+ * @author dueris
  */
 public record Part(
     @Range(from = 0, to = Integer.MAX_VALUE)

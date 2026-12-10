@@ -4,6 +4,11 @@ import io.canvasmc.amethyst.PlatformImplementation;
 import io.canvasmc.amethyst.proto.Source;
 import java.util.List;
 
+/**
+ * Where sampled code comes from: the server itself, a plugin, a library, etc
+ *
+ * @author dueris
+ */
 public record SourceInfo(
     String name,
     String version,
@@ -11,13 +16,10 @@ public record SourceInfo(
     List<String> authors,
     Source.Kind kind
 ) {
-    public static final SourceInfo INTERNALS = new SourceInfo(
-        "Server",
-        PlatformImplementation.get().getPlatformVer(),
-        "",
-        PlatformImplementation.get().getPlatformAuthors(),
-        Source.Kind.KIND_INTERNALS
-    );
+    // the server itself, built per profile so nothing reads the platform before it is set
+    public static SourceInfo internals(final PlatformImplementation platform) {
+        return new SourceInfo("Server", platform.version(), "", platform.authors(), Source.Kind.KIND_INTERNALS);
+    }
 
     public Source toProto() {
         return Source.newBuilder()

@@ -15,8 +15,8 @@ public interface NetworkPlatform<C, P> {
      * Which region a connection belongs to, called on the profiler thread every metric interval, so it must NEVER touch
      * the connections player state beyond reading where it is
      *
-     * @return the handle of the region owning the connections player, or
-     *     {@link io.canvasmc.amethyst.monitor.NetworkModule#NO_HANDLE} when it isn't owned by anything(login?)
+     * @return the handle of the region owning the connections player, or {@link NetworkModule#NO_HANDLE} when it isn't
+     *     owned by anything (login?)
      */
     long connectionHandle(final C connection);
 

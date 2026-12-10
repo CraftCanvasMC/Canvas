@@ -16,8 +16,8 @@ public final class ConnectionTraffic<C> {
     private final LongAdder packetsOut = new LongAdder();
 
     // the region the connection was in at the last interval, a closed one keeps it for its final counts
-    public long lastHandle = NetworkModule.NO_HANDLE;
-    public volatile boolean closed;
+    long lastHandle = NetworkModule.NO_HANDLE;
+    volatile boolean closed;
 
     ConnectionTraffic(final NetworkModule<C, ?> owner, final C connection) {
         this.owner = owner;
@@ -39,8 +39,8 @@ public final class ConnectionTraffic<C> {
         closed = true;
     }
 
-    /// Adds the counts since the previous drain to the row and resets them
-    public void drainInto(final NetworkModule.Row row) {
+    // adds the counts since the previous drain to the row and resets them
+    void drainInto(final NetworkModule.Row row) {
         row.bytesIn += bytesIn.sumThenReset();
         row.bytesOut += bytesOut.sumThenReset();
         row.packetsIn += packetsIn.sumThenReset();
@@ -52,7 +52,7 @@ public final class ConnectionTraffic<C> {
         }
     }
 
-    public void resetCounts() {
+    void resetCounts() {
         bytesIn.reset();
         bytesOut.reset();
         packetsIn.reset();

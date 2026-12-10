@@ -46,14 +46,14 @@ public interface PlatformImplementation {
         }
     }
 
-    String getPlatformVer();
+    String version();
 
-    String getPlatformName();
+    String name();
 
     @Unmodifiable
-    List<String> getPlatformAuthors();
+    List<String> authors();
 
-    SourceResolver getResolver();
+    SourceResolver sources();
 
     @Unmodifiable
     default List<String> serverMetricNames() {

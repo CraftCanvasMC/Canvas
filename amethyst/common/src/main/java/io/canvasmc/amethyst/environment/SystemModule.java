@@ -52,22 +52,14 @@ public final class SystemModule implements ProfilerModule {
                         .setPhysicalCores(topology.physicalCores())
                         .setArch(arch)
                         .setMaxFrequencyMhz(HostProbe.maxFrequencyMhz())
-                        .addAllTopology(topology.cpus().stream().map((cpu) -> SystemInfo.LogicalCpu.newBuilder()
-                            .setId(cpu.id())
-                            .setCore(cpu.core())
-                            .setSocket(cpu.socket())
-                            .setL1D(cpu.l1d())
-                            .setL1I(cpu.l1i())
-                            .setL2(cpu.l2())
-                            .setL3(cpu.l3())
-                            .build()).toList()))
+                        .addAllTopology(topology.cpus().stream().map(SystemModule::logicalCpu).toList()))
             .setMemory(SystemInfo.Memory.newBuilder()
                            .setPhysicalTotal(os.getTotalMemorySize())
                            .setPhysicalFree(os.getFreeMemorySize())
                            .setSwapTotal(os.getTotalSwapSpaceSize())
                            .setSwapFree(os.getFreeSwapSpaceSize()))
             .setOs(SystemInfo.Os.newBuilder()
-                       .setName(CpuTopology.OS)
+                       .setName(HostProbe.OS)
                        .setVersion(version)
                        .setArch(arch)
                        .setDistribution(HostProbe.distribution())
@@ -103,5 +95,17 @@ public final class SystemModule implements ProfilerModule {
         }
 
         return info.build();
+    }
+
+    private static SystemInfo.LogicalCpu logicalCpu(final CpuTopology.LogicalCpu cpu) {
+        return SystemInfo.LogicalCpu.newBuilder()
+            .setId(cpu.id())
+            .setCore(cpu.core())
+            .setSocket(cpu.socket())
+            .setL1D(cpu.l1d())
+            .setL1I(cpu.l1i())
+            .setL2(cpu.l2())
+            .setL3(cpu.l3())
+            .build();
     }
 }

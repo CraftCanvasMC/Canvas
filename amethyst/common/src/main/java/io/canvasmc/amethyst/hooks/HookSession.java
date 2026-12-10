@@ -8,37 +8,31 @@ import io.canvasmc.amethyst.timeline.TimelineRecorder;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.jetbrains.annotations.UnmodifiableView;
 import org.jspecify.annotations.Nullable;
 
+/**
+ * What the platform hooks report into while a profile runs, installed through {@link ProfilerHooks}
+ *
+ * @author dueris
+ */
 public final class HookSession {
-    public static final long DEFAULT_METRIC_INTERVAL_NS = TimeUnit.SECONDS.toNanos(1L);
 
     // no snapshot taken yet, so the first check is always due
     private static final long NO_SNAPSHOT = Long.MIN_VALUE;
 
     private final TimelineRecorder timeline;
-    private final AtomicLong lastSnapshot = new AtomicLong(NO_SNAPSHOT);
     private final long metricIntervalNs;
-
-    @Nullable
-    private final Sampler sampler;
-
+    private final AtomicLong lastSnapshot = new AtomicLong(NO_SNAPSHOT);
     private final List<ThreadIntervals> threads = new CopyOnWriteArrayList<>();
     private final ThreadLocal<ThreadIntervals> intervals = ThreadLocal.withInitial(this::register);
 
     @Nullable
-    private volatile NetworkModule<?, ?> network;
+    private final Sampler sampler;
 
-    public HookSession(
-        final TimelineRecorder timeline,
-        @Nullable
-        final Sampler sampler
-    ) {
-        this(timeline, sampler, DEFAULT_METRIC_INTERVAL_NS);
-    }
+    @Nullable
+    private volatile NetworkModule<?, ?> network;
 
     public HookSession(
         final TimelineRecorder timeline,
@@ -74,10 +68,6 @@ public final class HookSession {
     @UnmodifiableView
     public List<ThreadIntervals> threads() {
         return Collections.unmodifiableList(threads);
-    }
-
-    public long metricIntervalNs() {
-        return metricIntervalNs;
     }
 
     public boolean snapshotDue(final long nanoTime) {

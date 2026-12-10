@@ -48,10 +48,8 @@ public final class ModuleRegistry {
         for (final String id : without) {
             final String lower = id.toLowerCase(Locale.ROOT);
             if (!FACTORIES.containsKey(lower)) {
-                throw new IllegalArgumentException("Unknown module \"" + id + "\", the modules are " + String.join(
-                    ", ",
-                    FACTORIES.keySet()
-                ));
+                final String known = String.join(", ", FACTORIES.keySet());
+                throw new IllegalArgumentException("Unknown module \"" + id + "\", the modules are " + known);
             }
 
             left.add(lower);

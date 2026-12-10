@@ -29,6 +29,8 @@ import org.jspecify.annotations.Nullable;
  *     the platform connection type
  * @param <P>
  *     the platform packet type
+ *
+ * @author dueris
  */
 public final class NetworkModule<C, P> implements ProfilerModule {
     public static final String ID = "network";
@@ -40,7 +42,6 @@ public final class NetworkModule<C, P> implements ProfilerModule {
     private final Map<Class<?>, Integer> outbound = new ConcurrentHashMap<>();
     private final List<PacketType> typeTable = new ObjectArrayList<>();
     private final ConcurrentLinkedQueue<ConnectionTraffic<C>> connections = new ConcurrentLinkedQueue<>();
-
 
     private Network.Builder part = Network.newBuilder();
     private int writtenTypes;
@@ -176,7 +177,7 @@ public final class NetworkModule<C, P> implements ProfilerModule {
         );
     }
 
-    public static final class Row {
+    static final class Row {
         // note: must be sorted so rows are stable
         final Int2LongAVLTreeMap types = new Int2LongAVLTreeMap();
 

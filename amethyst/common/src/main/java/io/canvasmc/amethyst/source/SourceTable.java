@@ -1,5 +1,6 @@
 package io.canvasmc.amethyst.source;
 
+import io.canvasmc.amethyst.PlatformImplementation;
 import io.canvasmc.amethyst.proto.Samples;
 import io.canvasmc.amethyst.table.IndexTable;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
@@ -16,15 +17,17 @@ public final class SourceTable {
     private static final Pattern GENERATED_SUFFIX = Pattern.compile("\\$\\$Lambda.*|\\.0x.*");
 
     private final SourceResolver resolver;
+    private final SourceInfo internals;
     private final IndexTable<SourceInfo> sources = new IndexTable<>();
     private final Object2IntOpenHashMap<String> byClass = new Object2IntOpenHashMap<>();
 
-    public SourceTable(final SourceResolver resolver) {
-        this.resolver = resolver;
+    public SourceTable(final PlatformImplementation platform) {
+        this.resolver = platform.sources();
+        this.internals = SourceInfo.internals(platform);
         this.byClass.defaultReturnValue(-1);
 
         // add the internal source ourselves, since we cant guarantee the platform will remember
-        sources.add(SourceInfo.INTERNALS);
+        sources.add(internals);
 
         try {
             // add all platform sources
@@ -46,10 +49,10 @@ public final class SourceTable {
         try {
             source = resolver.identify(host);
         } catch (final RuntimeException | LinkageError ignored) {
-            source = SourceInfo.INTERNALS;
+            source = null;
         }
 
-        final int index = sources.add(source);
+        final int index = sources.add(source == null ? internals : source);
         byClass.put(host, index);
         return index;
     }
