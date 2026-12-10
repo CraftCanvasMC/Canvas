@@ -3,12 +3,14 @@ package io.canvasmc.amethyst.environment;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntList;
+import it.unimi.dsi.fastutil.objects.Object2IntMap;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import org.jetbrains.annotations.Range;
 import org.jetbrains.annotations.Unmodifiable;
 import org.jetbrains.annotations.VisibleForTesting;
@@ -32,24 +34,20 @@ public record CpuTopology(
 ) {
     public static final int UNKNOWN = -1;
 
-    public static final String OS = System.getProperty("os.name", "unknown");
-    public static final boolean IS_LINUX = OS.toLowerCase(Locale.ROOT).contains("linux");
-    public static final boolean IS_MAC = OS.toLowerCase(Locale.ROOT).contains("mac");
-
     private static final Path SYS_CPU = Path.of("/sys/devices/system/cpu");
     private static final Path CPU_INFO = Path.of("/proc/cpuinfo");
 
     public static boolean available() {
-        return IS_LINUX;
+        return HostProbe.IS_LINUX;
     }
 
     public static CpuTopology read() {
-        if (IS_LINUX) {
+        if (HostProbe.IS_LINUX) {
             return readLinux(SYS_CPU, CPU_INFO);
         }
 
         final int logical = Runtime.getRuntime().availableProcessors();
-        if (IS_MAC) {
+        if (HostProbe.IS_MAC) {
             final String model = HostProbe.exec("sysctl", "-n", "machdep.cpu.brand_string");
             final long physical = HostProbe.parse(HostProbe.exec("sysctl", "-n", "hw.physicalcpu"), logical);
             return new CpuTopology(model == null ? "unknown" : model, (int) physical, List.of());
@@ -66,10 +64,12 @@ public record CpuTopology(
             .findFirst()
             .orElse("unknown");
 
-        final List<LogicalCpu> cpus = new ArrayList<>();
+        final List<LogicalCpu> cpus = new ObjectArrayList<>();
         for (final int id : online(sysCpu)) {
             final Path cpu = sysCpu.resolve("cpu" + id);
-            final Map<String, Integer> caches = new HashMap<>();
+            final Object2IntMap<String> caches = new Object2IntOpenHashMap<>();
+            caches.defaultReturnValue(UNKNOWN);
+
             try (final DirectoryStream<Path> indexes = Files.newDirectoryStream(cpu.resolve("cache"), "index*")) {
                 for (final Path index : indexes) {
                     caches.put(
@@ -82,9 +82,13 @@ public record CpuTopology(
             }
 
             cpus.add(new LogicalCpu(
-                id, readInt(cpu.resolve("topology/core_id")), readInt(cpu.resolve("topology/physical_package_id")),
-                caches.getOrDefault("1Data", UNKNOWN), caches.getOrDefault("1Instruction", UNKNOWN),
-                caches.getOrDefault("2Unified", UNKNOWN), caches.getOrDefault("3Unified", UNKNOWN)
+                id,
+                readInt(cpu.resolve("topology/core_id")),
+                readInt(cpu.resolve("topology/physical_package_id")),
+                caches.getInt("1Data"),
+                caches.getInt("1Instruction"),
+                caches.getInt("2Unified"),
+                caches.getInt("3Unified")
             ));
         }
 
@@ -117,9 +121,9 @@ public record CpuTopology(
         return out.toString();
     }
 
-    private static List<Integer> online(final Path sysCpu) {
+    private static IntList online(final Path sysCpu) {
         final String online = HostProbe.firstLine(sysCpu.resolve("online"));
-        final List<Integer> ids = new ArrayList<>();
+        final IntList ids = new IntArrayList();
 
         try {
             for (final String range : online == null ? new String[0] : online.trim().split(",")) {

@@ -5,6 +5,7 @@ import io.canvasmc.amethyst.proto.Metadata;
 import io.canvasmc.amethyst.proto.PartInfo;
 import io.canvasmc.amethyst.proto.Report;
 import io.canvasmc.amethyst.proto.Section;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -12,19 +13,25 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.GZIPOutputStream;
 
 public final class ReportFiles {
 
     public static final int FORMAT_VERSION = 1;
+    public static final String REPORT_SUFFIX = ".report";
+    public static final String PARTS_SUFFIX = ".parts";
     public static final String PART_SUFFIX = ".part";
 
     // note: we need the format like this so that when we sort files by their name
     //       it will match numeric order properly so 10.part wont come before 2.part
     public static final String NUM_FORM = "%05d";
 
+    public static final String METADATA = "metadata";
+    public static final String TIMELINE = "timeline";
+    public static final String SAMPLES = "samples";
+
+    // internal sections start with _, they only live in the parts and are dropped when stitched
     public static final String PART_INFO = "_part";
     public static final String START_METADATA = "_metadata";
 
@@ -38,8 +45,12 @@ public final class ReportFiles {
             .build();
     }
 
+    public static Path partFile(final Path parts, final int index, final String suffix) {
+        return parts.resolve(String.format(NUM_FORM, index) + suffix);
+    }
+
     public static void writePart(final Path parts, final int index, final Report part) throws IOException {
-        final Path file = parts.resolve(String.format(NUM_FORM, index) + PART_SUFFIX);
+        final Path file = partFile(parts, index, PART_SUFFIX);
         final Path temporary = parts.resolve(file.getFileName() + ".tmp");
         try (final OutputStream out = Files.newOutputStream(temporary)) {
             part.writeTo(out);
@@ -63,7 +74,7 @@ public final class ReportFiles {
     }
 
     static List<Path> parts(final Path parts) throws IOException {
-        final List<Path> out = new ArrayList<>();
+        final List<Path> out = new ObjectArrayList<>();
         try (final DirectoryStream<Path> files = Files.newDirectoryStream(parts, "*" + PART_SUFFIX)) {
             files.forEach(out::add);
         }
@@ -85,7 +96,10 @@ public final class ReportFiles {
                 for (final Section section : Report.parseFrom(in).getSectionsList()) {
                     switch (section.getId()) {
                         case START_METADATA -> metadata.mergeFrom(section.getData());
-                        case PART_INFO -> endMicros = Math.max(endMicros, PartInfo.parseFrom(section.getData()).getToMicros());
+                        case PART_INFO -> {
+                            final long toMicros = PartInfo.parseFrom(section.getData()).getToMicros();
+                            endMicros = Math.max(endMicros, toMicros);
+                        }
                         default -> {
                         }
                     }
@@ -96,12 +110,15 @@ public final class ReportFiles {
         metadata.setStopReason(Metadata.StopReason.STOP_REASON_RECOVERED)
             .setParts(files.size())
             .setDurationMicros(endMicros)
-            .addWarnings("Recovered after the server stopped without saving the profile, the time after the last part is missing");
+            .addWarnings(
+                "Recovered after the server stopped without saving the profile, the time after the last part is missing"
+            );
+
         if (metadata.getStartEpochMillis() != 0L) {
             metadata.setEndEpochMillis(metadata.getStartEpochMillis() + endMicros / 1000L);
         }
 
-        stitch(parts, List.of(section("metadata", metadata.build())), report);
+        stitch(parts, List.of(section(METADATA, metadata.build())), report);
         return true;
     }
 

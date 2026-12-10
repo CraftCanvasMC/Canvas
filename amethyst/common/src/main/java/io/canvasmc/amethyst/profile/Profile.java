@@ -15,11 +15,13 @@ import io.canvasmc.amethyst.monitor.NetworkModule;
 import io.canvasmc.amethyst.proto.Metadata;
 import io.canvasmc.amethyst.proto.PartInfo;
 import io.canvasmc.amethyst.proto.Report;
+import io.canvasmc.amethyst.proto.Section;
 import io.canvasmc.amethyst.proto.Settings;
 import io.canvasmc.amethyst.sampler.Sampler;
 import io.canvasmc.amethyst.sampler.SamplerSettings;
 import io.canvasmc.amethyst.sampler.async.AsyncProfilerControl;
 import io.canvasmc.amethyst.timeline.TimelineRecorder;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -28,7 +30,6 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -43,10 +44,16 @@ import java.util.function.Consumer;
 import org.jetbrains.annotations.Unmodifiable;
 import org.jspecify.annotations.Nullable;
 
+/**
+ * A running profile. Only one runs at a time, it samples and writes its parts on its own thread until stopped
+ *
+ * @author dueris
+ */
 public final class Profile {
 
     private static final AtomicReference<@Nullable Profile> ACTIVE = new AtomicReference<>();
     private static final DateTimeFormatter FILE_DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
+    private static final String FILE_PREFIX = "amethyst-";
 
     private final PlatformImplementation platform;
     private final ProfileSettings settings;
@@ -54,8 +61,6 @@ public final class Profile {
     private final List<ProfilerModule> modules;
     private final TimelineRecorder timeline;
 
-    @Nullable
-    private final Sampler sampler;
     private final HookSession session;
     private final Context context = new Context();
     private final Path report;
@@ -64,25 +69,28 @@ public final class Profile {
     private final AtomicBoolean stopping = new AtomicBoolean();
     private final CompletableFuture<Path> finished = new CompletableFuture<>();
 
+    @Nullable
+    private final Sampler sampler;
+
     // only touched on the profile thread once started
     private int partIndex;
     private long partStart;
+    private boolean samplerFailed;
 
     @Nullable
     private Path jfr;
 
     @Nullable
     private String cpuEngine;
-    private boolean samplerFailed;
 
     private Profile(final PlatformImplementation platform, final ProfileSettings settings) {
         this.platform = platform;
         this.settings = settings;
-        this.modules = new ArrayList<>(ModuleRegistry.create(platform, settings.without()));
+        this.modules = new ObjectArrayList<>(ModuleRegistry.create(platform, settings.without()));
         this.timeline = new TimelineRecorder(clock, settings.sectionShift(), settings.focus());
         this.sampler = settings.sampler() == null
             ? null
-            : new Sampler(settings.sampler(), clock, platform.getResolver());
+            : new Sampler(settings.sampler(), clock, platform);
         this.session = new HookSession(timeline, sampler, settings.metricInterval().toNanos());
         this.partStart = clock.startNano();
 
@@ -91,13 +99,16 @@ public final class Profile {
             Instant.ofEpochSecond(0L, clock.startEpochNanos()).atZone(ZoneId.systemDefault())
         );
 
-        Path report = settings.directory().resolve("amethyst-" + date + ".report");
+        Path report = settings.directory().resolve(FILE_PREFIX + date + ReportFiles.REPORT_SUFFIX);
         for (int copy = 2; Files.exists(report); copy++) {
-            report = settings.directory().resolve("amethyst-" + date + "-" + copy + ".report");
+            report = settings.directory().resolve(FILE_PREFIX + date + "-" + copy + ReportFiles.REPORT_SUFFIX);
         }
 
+        final String name = report.getFileName().toString();
         this.report = report;
-        this.parts = settings.directory().resolve("." + report.getFileName().toString().replace(".report", ".parts"));
+        this.parts = settings.directory().resolve(
+            "." + name.substring(0, name.length() - ReportFiles.REPORT_SUFFIX.length()) + ReportFiles.PARTS_SUFFIX
+        );
         this.thread = Executors.newSingleThreadScheduledExecutor((task) -> {
             final Thread out = new Thread(task, "Amethyst Profiler");
             out.setDaemon(true);
@@ -134,9 +145,10 @@ public final class Profile {
 
     public static List<Path> recover(final Path directory, final Consumer<String> warn) {
         final Profile running = ACTIVE.get();
-        final List<Path> leftovers = new ArrayList<>();
+        final List<Path> leftovers = new ObjectArrayList<>();
+        final String glob = "." + FILE_PREFIX + "*" + ReportFiles.PARTS_SUFFIX;
 
-        try (final DirectoryStream<Path> dirs = Files.newDirectoryStream(directory, ".amethyst-*.parts")) {
+        try (final DirectoryStream<Path> dirs = Files.newDirectoryStream(directory, glob)) {
             dirs.forEach(leftovers::add);
         } catch (final NoSuchFileException ignored) {
             return List.of();
@@ -146,17 +158,17 @@ public final class Profile {
         }
 
         leftovers.sort(null);
-        final List<Path> recovered = new ArrayList<>();
+        final List<Path> recovered = new ObjectArrayList<>();
         for (final Path parts : leftovers) {
             if (!Files.isDirectory(parts) || (running != null && running.parts.equals(parts))) {
                 continue;
             }
 
             final String name = parts.getFileName().toString();
-            final String base = name.substring(1, name.length() - ".parts".length());
-            Path report = directory.resolve(base + ".report");
+            final String base = name.substring(1, name.length() - ReportFiles.PARTS_SUFFIX.length());
+            Path report = directory.resolve(base + ReportFiles.REPORT_SUFFIX);
             if (Files.exists(report)) {
-                report = directory.resolve(base + "-recovered.report");
+                report = directory.resolve(base + "-recovered" + ReportFiles.REPORT_SUFFIX);
             }
 
             try {
@@ -166,7 +178,9 @@ public final class Profile {
 
                 ReportFiles.delete(parts);
             } catch (final IOException | RuntimeException thrown) {
-                warn.accept("Couldn't recover the profile in " + parts + ", its parts are kept: " + thrown.getMessage());
+                warn.accept(
+                    "Couldn't recover the profile in " + parts + ", its parts are kept: " + thrown.getMessage()
+                );
             }
         }
 
@@ -192,12 +206,8 @@ public final class Profile {
             cpuEngine = sampler.start(jfr, List.of(), context::warn);
         }
 
-        // TODO - replace this with something better
-        for (final ProfilerModule module : modules) {
-            if (module instanceof NetworkModule<?, ?> network) {
-                session.setupNetwork(network);
-            }
-        }
+        // the network hooks find their module through the session
+        session.setupNetwork(module(NetworkModule.class));
 
         // install the session
         ProfilerHooks.install(session);
@@ -301,7 +311,7 @@ public final class Profile {
             samples(out, now, last);
         }
 
-        out.addSections(ReportFiles.section("timeline", timeline.write()));
+        out.addSections(ReportFiles.section(ReportFiles.TIMELINE, timeline.write()));
         for (final ProfilerModule module : modules) {
             try {
                 final MessageLite written = module.write(context, part);
@@ -358,7 +368,7 @@ public final class Profile {
                 session.threads().stream().map(ThreadIntervals::view).toList(),
                 timeline.keepHandle()
             );
-            out.addSections(ReportFiles.section("samples", sampler.write()));
+            out.addSections(ReportFiles.section(ReportFiles.SAMPLES, sampler.write()));
         } catch (final ProfilerException thrown) {
             context.warn("Couldn't read the samples of part " + partIndex + ": " + thrown.getMessage());
         }
@@ -398,7 +408,8 @@ public final class Profile {
 
             // now we need to stitch, delete, and complete
             final long end = System.nanoTime();
-            ReportFiles.stitch(parts, List.of(ReportFiles.section("metadata", metadata(reason, end))), report);
+            final Section metadata = ReportFiles.section(ReportFiles.METADATA, metadata(reason, end));
+            ReportFiles.stitch(parts, List.of(metadata), report);
             ReportFiles.delete(parts);
             finished.complete(report);
         } catch (final IOException | RuntimeException thrown) {
@@ -427,8 +438,8 @@ public final class Profile {
         final Metadata.Builder out = Metadata.newBuilder()
             .setStartEpochMillis(clock.startEpochNanos() / 1_000_000L)
             .setStartNanoTime(clock.startNano())
-            .setPlatformName(platform.getPlatformName())
-            .setPlatformVersion(platform.getPlatformVer())
+            .setPlatformName(platform.name())
+            .setPlatformVersion(platform.version())
             .setMode(settings.focus() == null ? Metadata.Mode.MODE_ALL : Metadata.Mode.MODE_AREA)
             .setSettings(recorded)
             .setStartedBy(settings.startedBy())
@@ -451,10 +462,12 @@ public final class Profile {
     }
 
     private Metadata metadata(final Metadata.StopReason reason, final long end) {
+        final long endEpochMillis =
+            clock.startEpochNanos() / 1_000_000L + TimeUnit.NANOSECONDS.toMillis(end - clock.startNano());
         final Metadata.Builder out = startMetadata()
             .clearWarnings()
             .addAllWarnings(context.warnings())
-            .setEndEpochMillis(clock.startEpochNanos() / 1_000_000L + TimeUnit.NANOSECONDS.toMillis(end - clock.startNano()))
+            .setEndEpochMillis(endEpochMillis)
             .setDurationMicros(clock.sinceStartMicros(end))
             .setStopReason(reason)
             .setParts(partIndex);
@@ -467,7 +480,19 @@ public final class Profile {
     }
 
     private Path jfr(final int part) {
-        return parts.resolve(String.format("%05d", part) + ".jfr");
+        return ReportFiles.partFile(parts, part, ".jfr");
+    }
+
+    @SuppressWarnings("SameParameterValue")
+    @Nullable
+    private <M extends ProfilerModule> M module(final Class<M> type) {
+        for (final ProfilerModule module : modules) {
+            if (type.isInstance(module)) {
+                return type.cast(module);
+            }
+        }
+
+        return null;
     }
 
     private final class Context implements ModuleContext {

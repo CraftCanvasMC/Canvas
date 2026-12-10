@@ -25,15 +25,20 @@ public record ProfileSettings(
     public static final Duration DEFAULT_PART_INTERVAL = Duration.ofMinutes(10L);
 
     public ProfileSettings {
-        if (metricInterval.isNegative() || metricInterval.isZero()) {
+        if (!metricInterval.isPositive()) {
             throw new IllegalArgumentException("The metric interval must be positive, got " + metricInterval);
         }
+
         if (partInterval.compareTo(metricInterval) < 0) {
-            throw new IllegalArgumentException("The part interval can't be shorter than the metric interval, got " + partInterval);
+            throw new IllegalArgumentException(
+                "The part interval can't be shorter than the metric interval, got " + partInterval
+            );
         }
+
         if (timeout.isNegative()) {
             throw new IllegalArgumentException("The timeout can't be negative, got " + timeout);
         }
+
         without = List.copyOf(without);
     }
 }

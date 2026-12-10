@@ -15,7 +15,7 @@ public interface ModuleContext {
     void warn(final String message);
 
     /**
-     * Whether rows of a handle belong in the repoort. Every handle should be included in "all mode", and the followed
+     * Whether rows of a handle belong in the report. Every handle should be included in "all mode", and the followed
      * region in "area mode"
      *
      * @param handle

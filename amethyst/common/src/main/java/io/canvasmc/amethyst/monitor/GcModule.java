@@ -48,7 +48,7 @@ public final class GcModule implements ProfilerModule, NotificationListener {
 
         boolean listening = false;
         for (final GarbageCollectorMXBean collector : collectors) {
-            if (collector instanceof final NotificationEmitter emitter) {
+            if (collector instanceof NotificationEmitter emitter) {
                 emitter.addNotificationListener(this, null, null);
                 listening = true;
             }
@@ -74,7 +74,7 @@ public final class GcModule implements ProfilerModule, NotificationListener {
     @Override
     public void close(final ModuleContext context) {
         for (final GarbageCollectorMXBean collector : collectors) {
-            if (collector instanceof final NotificationEmitter emitter) {
+            if (collector instanceof NotificationEmitter emitter) {
                 try {
                     emitter.removeNotificationListener(this);
                 } catch (final ListenerNotFoundException ignored) {
@@ -94,7 +94,8 @@ public final class GcModule implements ProfilerModule, NotificationListener {
             return;
         }
 
-        final GarbageCollectionNotificationInfo info = GarbageCollectionNotificationInfo.from((CompositeData) notification.getUserData());
+        final CompositeData data = (CompositeData) notification.getUserData();
+        final GarbageCollectionNotificationInfo info = GarbageCollectionNotificationInfo.from(data);
         final GcInfo cycle = info.getGcInfo();
         final Map<String, MemoryUsage> before = cycle.getMemoryUsageBeforeGc();
         final Map<String, MemoryUsage> after = cycle.getMemoryUsageAfterGc();

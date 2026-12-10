@@ -1,12 +1,13 @@
 package io.canvasmc.amethyst.sampler;
 
+import io.canvasmc.amethyst.PlatformImplementation;
 import io.canvasmc.amethyst.ProfileClock;
 import io.canvasmc.amethyst.ProfilerException;
 import io.canvasmc.amethyst.attribution.ThreadIntervals;
 import io.canvasmc.amethyst.proto.Samples;
 import io.canvasmc.amethyst.sampler.async.AsyncProfilerControl;
 import io.canvasmc.amethyst.sampler.jfr.JfrSampleReader;
-import io.canvasmc.amethyst.source.SourceResolver;
+import io.canvasmc.amethyst.source.SourceTable;
 import it.unimi.dsi.fastutil.longs.LongPredicate;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -27,13 +28,13 @@ public final class Sampler {
     @Nullable
     private String engine;
 
-    public Sampler(final SamplerSettings settings, final ProfileClock clock, final SourceResolver sources) {
+    public Sampler(final SamplerSettings settings, final ProfileClock clock, final PlatformImplementation platform) {
         this.settings = settings;
         this.reader = new JfrSampleReader(
             clock,
             settings.cpuInterval().toNanos(),
             settings.wallInterval().toNanos(),
-            sources
+            new SourceTable(platform)
         );
     }
 
