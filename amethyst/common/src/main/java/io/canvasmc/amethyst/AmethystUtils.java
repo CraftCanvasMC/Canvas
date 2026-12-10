@@ -1,8 +1,11 @@
 package io.canvasmc.amethyst;
 
 import java.util.concurrent.TimeUnit;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 public final class AmethystUtils {
+    public static final Logger LOGGER = LogManager.getLogger("Amethyst");
     public static final long ONE_S_NANOS = TimeUnit.SECONDS.toNanos(1L);
 
     private AmethystUtils() {
