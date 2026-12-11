@@ -231,7 +231,7 @@ public final class Profile {
 
         // schedule samples and part rotation
         thread.scheduleAtFixedRate(this::sample, metric, metric, TimeUnit.NANOSECONDS);
-        thread.scheduleAtFixedRate(() -> writePart(false), part, part, TimeUnit.NANOSECONDS);
+        thread.scheduleAtFixedRate(this::cyclePart, part, part, TimeUnit.NANOSECONDS);
 
         // if timeout is set, we need to schedule the timeout
         if (settings.timeout().isPositive()) {
@@ -314,6 +314,14 @@ public final class Profile {
             } catch (final Throwable thrown) {
                 context.warn("The " + module.id() + " module failed to sample: " + thrown);
             }
+        }
+    }
+
+    private void cyclePart() {
+        try {
+            writePart(false);
+        } catch (final Throwable thrown) {
+            context.warn("Couldn't cycle part " + partIndex + ": " + thrown);
         }
     }
 
@@ -407,8 +415,8 @@ public final class Profile {
                 timeline.keepHandle()
             );
             out.addSections(ReportFiles.section(ReportFiles.SAMPLES, sampler.write()));
-        } catch (final ProfilerException thrown) {
-            context.warn("Couldn't read the samples of part " + partIndex + ": " + thrown.getMessage());
+        } catch (final Throwable thrown) {
+            context.warn("Couldn't read the samples of part " + partIndex + ": " + thrown);
         }
 
         // samples of the next part are all after now
