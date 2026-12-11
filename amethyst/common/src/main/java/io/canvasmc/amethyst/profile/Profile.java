@@ -24,6 +24,7 @@ import io.canvasmc.amethyst.sampler.async.AsyncProfilerControl;
 import io.canvasmc.amethyst.timeline.Focus;
 import io.canvasmc.amethyst.timeline.FocusArea;
 import io.canvasmc.amethyst.timeline.TimelineRecorder;
+import it.unimi.dsi.fastutil.longs.LongList;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
@@ -70,6 +71,8 @@ public final class Profile {
     private final ScheduledExecutorService thread;
     private final AtomicBoolean stopping = new AtomicBoolean();
     private final CompletableFuture<Path> finished = new CompletableFuture<>();
+
+    private volatile Metadata.@Nullable StopReason stopReason;
 
     @Nullable
     private final Sampler sampler;
@@ -261,6 +264,7 @@ public final class Profile {
 
     public CompletableFuture<Path> stop(final Metadata.StopReason reason) {
         if (stopping.compareAndSet(false, true)) {
+            stopReason = reason;
             AmethystUtils.LOGGER.info("Stopping profile {} ({})", report.getFileName(), reason);
             thread.execute(() -> finish(reason));
         }
@@ -279,6 +283,18 @@ public final class Profile {
 
     public CompletableFuture<Path> finished() {
         return finished;
+    }
+
+    public Metadata.@Nullable StopReason stopReason() {
+        return stopReason;
+    }
+
+    public int parts() {
+        return partIndex;
+    }
+
+    public LongList focusChain() {
+        return timeline.focusChain();
     }
 
     public Path report() {
