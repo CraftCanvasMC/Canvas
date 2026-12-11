@@ -1,0 +1,348 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dueris <duerismc@gmail.com>
+Date: Mon, 7 Dec 2026 20:15:54 -0700
+Subject: [PATCH] Per-world View and Simulation Distance
+
+
+diff --git a/io/canvasmc/canvas/subcommands/WorldDistanceSubCommand.java b/io/canvasmc/canvas/subcommands/WorldDistanceSubCommand.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b77a47913356eb76c9dfba07f4b406f5542fe39
+--- /dev/null
++++ b/io/canvasmc/canvas/subcommands/WorldDistanceSubCommand.java
+@@ -0,0 +1,182 @@
++package io.canvasmc.canvas.subcommands;
++
++import ca.spottedleaf.moonrise.common.util.MoonriseConstants;
++import com.mojang.brigadier.builder.LiteralArgumentBuilder;
++import com.mojang.brigadier.context.CommandContext;
++import com.mojang.brigadier.exceptions.CommandSyntaxException;
++import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
++import io.canvasmc.canvas.GlobalConfiguration;
++import io.canvasmc.canvas.commands.SubCommand;
++import io.canvasmc.canvas.threadedregions.command.AbstractCommandExecution;
++import io.canvasmc.canvas.util.StringSuggestionProvider;
++import io.canvasmc.canvas.util.Util;
++import io.canvasmc.canvas.world.PerWorldDistanceConfig;
++import java.util.Locale;
++import net.minecraft.commands.CommandBuildContext;
++import net.minecraft.commands.CommandSourceStack;
++import net.minecraft.commands.arguments.DimensionArgument;
++import net.minecraft.commands.arguments.IntegerArgument;
++import net.minecraft.commands.arguments.StringArgument;
++import net.minecraft.network.chat.Component;
++import net.minecraft.server.level.ServerLevel;
++import net.minecraft.server.permissions.Permissions;
++
++import static net.minecraft.commands.Commands.argument;
++import static net.minecraft.commands.Commands.literal;
++
++public class WorldDistanceSubCommand implements SubCommand {
++    private static final int MAX_DISTANCE = MoonriseConstants.MAX_VIEW_DISTANCE - 3;
++    private static final SimpleCommandExceptionType ILLEGAL_TYPE_ARG = new SimpleCommandExceptionType(
++        Component.literal("Illegal type argument. Must be [\"view\", \"simulation\", \"v\", \"s\", or \"sim\"]")
++    );
++
++    @Override
++    public String getDescription() {
++        return "Gets, overrides or clears the view/simulation distance of a specific world";
++    }
++
++    @Override
++    public LiteralArgumentBuilder<CommandSourceStack> construct(
++        final LiteralArgumentBuilder<CommandSourceStack> base,
++        final CommandBuildContext buildContext
++    ) {
++        return base
++            .requires((stack) -> stack.hasPermission(Permissions.COMMANDS_ADMIN, "canvas.command.worlddistance"))
++            .then(argument("type", StringArgument.word())
++                      .suggests(new StringSuggestionProvider("view", "simulation"))
++                      .then(argument("dimension", DimensionArgument.dimension())
++                                .then(literal("get")
++                                          .executes(WorldDistanceSubCommand::get))
++                                .then(literal("set")
++                                          .then(argument("distance", IntegerArgument.integer(1, MAX_DISTANCE))
++                                                    .executes(WorldDistanceSubCommand::set)))
++                                .then(literal("unset")
++                                          .executes(WorldDistanceSubCommand::unset))));
++    }
++
++    @Override
++    public String getName() {
++        return "worlddistance";
++    }
++
++    private static int get(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
++        final Type type = Type.from(StringArgument.getString(context, "type"));
++        final ServerLevel level = DimensionArgument.getDimension(context, "dimension");
++        final int distance = type.resolve(level);
++
++        context.getSource().sendSuccess(
++            () -> Component.literal(
++                "The " + type.name + " distance of level \"" + Util.getLevelName(level) + "\" is " + distance
++                    + " (" + type.source(level) + ")"
++            ),
++            false
++        );
++        return distance;
++    }
++
++    private static int set(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
++        final Type type = Type.from(StringArgument.getString(context, "type"));
++        final ServerLevel level = DimensionArgument.getDimension(context, "dimension");
++        final int distance = IntegerArgument.getInteger(context, "distance");
++
++        // the chunk system distances may only change on the global region, same as the server.properties path
++        return AbstractCommandExecution.executeOnGlobal(
++            () -> {
++                type.setOverride(level, distance);
++                apply(type, level);
++                GlobalConfiguration.broadcast(
++                    "Set " + type.name + " distance override of level \"" + Util.getLevelName(level) + "\" to " + distance,
++                    GlobalConfiguration.INFO
++                );
++            }, context.getSource()
++        );
++    }
++
++    private static int unset(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
++        final Type type = Type.from(StringArgument.getString(context, "type"));
++        final ServerLevel level = DimensionArgument.getDimension(context, "dimension");
++
++        return AbstractCommandExecution.executeOnGlobal(
++            () -> {
++                type.clearOverride(level);
++                apply(type, level);
++                GlobalConfiguration.broadcast(
++                    "Cleared " + type.name + " distance override of level \"" + Util.getLevelName(level) + "\", now "
++                        + type.resolve(level) + " (" + type.source(level) + ")",
++                    GlobalConfiguration.INFO
++                );
++            }, context.getSource()
++        );
++    }
++
++    private static void apply(final Type type, final ServerLevel level) {
++        // the override is saved with the level data
++        level.serverLevelData.setDirty();
++
++        final int distance = type.resolve(level);
++        switch (type) {
++            case VIEW -> level.getChunkSource().setViewDistance(distance);
++            case SIMULATION -> level.getChunkSource().setSimulationDistance(distance);
++        }
++    }
++
++    private enum Type {
++        VIEW("view"),
++        SIMULATION("simulation");
++
++        private final String name;
++
++        Type(final String name) {
++            this.name = name;
++        }
++
++        private static Type from(final String raw) throws CommandSyntaxException {
++            return switch (raw.toLowerCase(Locale.ROOT)) {
++                case "view", "v" -> VIEW;
++                case "simulation", "sim", "s" -> SIMULATION;
++                default -> throw ILLEGAL_TYPE_ARG.create();
++            };
++        }
++
++        private int resolve(final ServerLevel level) {
++            final PerWorldDistanceConfig config = level.serverLevelData.canvas$distanceConfig;
++            return switch (this) {
++                case VIEW -> config.viewDistance(level);
++                case SIMULATION -> config.simulationDistance(level);
++            };
++        }
++
++        private String source(final ServerLevel level) {
++            final PerWorldDistanceConfig config = level.serverLevelData.canvas$distanceConfig;
++            final boolean overridden = switch (this) {
++                case VIEW -> config.hasViewOverride();
++                case SIMULATION -> config.hasSimulationOverride();
++            };
++            if (overridden) {
++                return "world override";
++            }
++
++            final boolean paperConfigured = switch (this) {
++                case VIEW -> level.paperConfig().chunks.viewDistance.isDefined();
++                case SIMULATION -> level.paperConfig().chunks.simulationDistance.isDefined();
++            };
++            return paperConfigured ? "paper world config" : "server.properties";
++        }
++
++        private void setOverride(final ServerLevel level, final int distance) {
++            final PerWorldDistanceConfig config = level.serverLevelData.canvas$distanceConfig;
++            switch (this) {
++                case VIEW -> config.setViewOverride(distance);
++                case SIMULATION -> config.setSimulationOverride(distance);
++            }
++        }
++
++        private void clearOverride(final ServerLevel level) {
++            final PerWorldDistanceConfig config = level.serverLevelData.canvas$distanceConfig;
++            switch (this) {
++                case VIEW -> config.clearViewOverride();
++                case SIMULATION -> config.clearSimulationOverride();
++            }
++        }
++    }
++}
+diff --git a/io/canvasmc/canvas/world/PerWorldDistanceConfig.java b/io/canvasmc/canvas/world/PerWorldDistanceConfig.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..262d77e67b3240e0d1ccc083639232daa50ce9d1
+--- /dev/null
++++ b/io/canvasmc/canvas/world/PerWorldDistanceConfig.java
+@@ -0,0 +1,111 @@
++package io.canvasmc.canvas.world;
++
++import com.mojang.serialization.Codec;
++import com.mojang.serialization.MapCodec;
++import com.mojang.serialization.codecs.RecordCodecBuilder;
++import java.util.Optional;
++import net.minecraft.server.level.ServerLevel;
++
++/**
++ * Per world view and simulation distance overrides, set with {@code /canvas worlddistance} and saved with the level
++ * data
++ * <p>
++ * An override wins over the paper world config ({@code chunks.view-distance} and {@code chunks.simulation-distance}),
++ * which itself falls back to the server.properties values
++ *
++ * @author dueris
++ */
++public final class PerWorldDistanceConfig {
++    public static final Codec<PerWorldDistanceConfig> CODEC = RecordCodecBuilder.create((i) -> i.group(
++        Codec.INT.lenientOptionalFieldOf("ViewDistance").forGetter(PerWorldDistanceConfig::viewOverride),
++        Codec.INT.lenientOptionalFieldOf("SimulationDistance").forGetter(PerWorldDistanceConfig::simulationOverride)
++    ).apply(i, PerWorldDistanceConfig::new));
++    private static final int UNSET = -1;
++
++    // only ever written on the global region, volatile is enough for the readers
++    private volatile int viewDistance;
++    private volatile int simulationDistance;
++
++    public PerWorldDistanceConfig() {
++        this(UNSET, UNSET);
++    }
++
++    @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
++    private PerWorldDistanceConfig(final Optional<Integer> viewDistance, final Optional<Integer> simulationDistance) {
++        this(viewDistance.orElse(UNSET), simulationDistance.orElse(UNSET));
++    }
++
++    private PerWorldDistanceConfig(final int viewDistance, final int simulationDistance) {
++        // older versions stored -1 for "not set", and nothing below 1 is a valid override anyway
++        this.viewDistance = viewDistance > 0 ? viewDistance : UNSET;
++        this.simulationDistance = simulationDistance > 0 ? simulationDistance : UNSET;
++    }
++
++    public static MapCodec<PerWorldDistanceConfig> optionalField(final String name) {
++        return CODEC.lenientOptionalFieldOf(name).xmap(
++            (config) -> config.orElseGet(PerWorldDistanceConfig::new),
++            Optional::of
++        );
++    }
++
++    public int viewDistance(final ServerLevel level) {
++        final int override = this.viewDistance;
++        if (override != UNSET) {
++            return override;
++        }
++
++        return level.paperConfig().chunks.viewDistance.or(level.getServer().getPlayerList().getViewDistance());
++    }
++
++    public int simulationDistance(final ServerLevel level) {
++        final int override = this.simulationDistance;
++        if (override != UNSET) {
++            return override;
++        }
++
++        return level.paperConfig().chunks.simulationDistance.or(level.getServer().getPlayerList()
++                                                                    .getSimulationDistance());
++    }
++
++    public boolean hasViewOverride() {
++        return this.viewDistance != UNSET;
++    }
++
++    public boolean hasSimulationOverride() {
++        return this.simulationDistance != UNSET;
++    }
++
++    public Optional<Integer> viewOverride() {
++        final int distance = this.viewDistance;
++        return distance == UNSET ? Optional.empty() : Optional.of(distance);
++    }
++
++    public Optional<Integer> simulationOverride() {
++        final int distance = this.simulationDistance;
++        return distance == UNSET ? Optional.empty() : Optional.of(distance);
++    }
++
++    public void setViewOverride(final int distance) {
++        this.viewDistance = checkDistance(distance);
++    }
++
++    public void setSimulationOverride(final int distance) {
++        this.simulationDistance = checkDistance(distance);
++    }
++
++    public void clearViewOverride() {
++        this.viewDistance = UNSET;
++    }
++
++    public void clearSimulationOverride() {
++        this.simulationDistance = UNSET;
++    }
++
++    private static int checkDistance(final int distance) {
++        if (distance <= 0) {
++            throw new IllegalArgumentException("Distance override must be above 0, got " + distance);
++        }
++
++        return distance;
++    }
++}
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index da07d01e944abee3b3ebd082e6eb5831f2feaf49..8a8198d4a7aa96f3f174cc8188e1b9af9b867c6b 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -647,8 +647,8 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+             server.getStructureTemplateManager(),
+             executor,
+             generator,
+-            this.paperConfig().chunks.viewDistance.or(server.getPlayerList().getViewDistance()), // Paper - per world view distance
+-            this.paperConfig().chunks.simulationDistance.or(server.getPlayerList().getSimulationDistance()), // Paper - per world simulation distance
++            this.serverLevelData.canvas$distanceConfig.viewDistance(this), // Paper - per world view distance // Canvas - per world distance
++            this.serverLevelData.canvas$distanceConfig.simulationDistance(this), // Paper - per world simulation distance // Canvas - per world distance
+             syncWrites,
+             null // Paper - rewrite chunk system
+             , savedDataStorage // Paper - initialize SavedDataStorage earlier
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index c10005a705a7bacd9cda8246db39d7e90c19c8f1..4180ee364aff98b409ebf2d0778fe5f3ae6ba997 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -1357,7 +1357,7 @@ public abstract class PlayerList {
+         //this.broadcastAll(new ClientboundSetChunkCacheRadiusPacket(viewDistance)); // Paper - rewrite chunk system
+ 
+         for (ServerLevel level : this.server.getAllLevels()) {
+-            level.getChunkSource().setViewDistance(viewDistance);
++            level.getChunkSource().setViewDistance(level.serverLevelData.canvas$distanceConfig.viewDistance(level)); // Canvas - per world distance - keep world overrides and the paper world config
+         }
+     }
+ 
+@@ -1366,7 +1366,7 @@ public abstract class PlayerList {
+         //this.broadcastAll(new ClientboundSetSimulationDistancePacket(simulationDistance)); // Paper - rewrite chunk system
+ 
+         for (ServerLevel level : this.server.getAllLevels()) {
+-            level.getChunkSource().setSimulationDistance(simulationDistance);
++            level.getChunkSource().setSimulationDistance(level.serverLevelData.canvas$distanceConfig.simulationDistance(level)); // Canvas - per world distance - keep world overrides and the paper world config
+         }
+     }
+ 

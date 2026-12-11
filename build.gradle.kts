@@ -4,7 +4,7 @@ import io.papermc.paperweight.core.tasks.patchroulette.AbstractPatchRouletteTask
 
 plugins {
     java
-    id("io.canvasmc.weaver.patcher") version "2.5.3"
+    id("io.canvasmc.weaver.patcher") version "2.5.4-SNAPSHOT"
     id("xyz.jpenilla.resource-factory-paper-convention") version "1.5.0" apply false
 }
 
