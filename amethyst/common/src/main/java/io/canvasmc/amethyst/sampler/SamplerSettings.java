@@ -28,13 +28,13 @@ public record SamplerSettings(
     boolean lock,
     Duration lockThreshold
 ) {
-    // SHOULD be the same as spark defaults i think
+    // spark intervals, but alloc and lock are on by default
     public static final SamplerSettings DEFAULT = new SamplerSettings(
         Duration.ofMillis(4L),
         Duration.ofMillis(4L),
-        false,
+        true,
         524287L, // 512KiB
-        false,
+        true,
         Duration.ofNanos(10_000L)
     );
 }
