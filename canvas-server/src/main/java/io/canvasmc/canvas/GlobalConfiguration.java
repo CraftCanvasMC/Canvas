@@ -621,6 +621,17 @@ public class GlobalConfiguration extends Part {
         public boolean logEnderPearlRewriteActions = true;
     }
 
+    public Profiler profiler = new Profiler();
+
+    public static class Profiler extends Part {
+
+        {
+            option("maxAreaChunks").docs("The most chunks an area profile can force load and follow");
+        }
+
+        public int maxAreaChunks = 256;
+    }
+
     public EnchantCommand enchantCommand = new EnchantCommand();
     public static class EnchantCommand extends Part {
 
