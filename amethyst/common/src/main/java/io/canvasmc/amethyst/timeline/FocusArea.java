@@ -13,7 +13,14 @@ import io.canvasmc.amethyst.AmethystUtils;
  * @implNote It is expected that all chunks within this area(inclusive) are never to be unloaded for the whole
  *     duration of the profiler
  */
-public record FocusArea(String world, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ, long handle) {
+public record FocusArea(
+    String world,
+    int minChunkX,
+    int minChunkZ,
+    int maxChunkX,
+    int maxChunkZ,
+    long handle
+) implements Focus {
     public long anchorSection(final int sectionShift) {
         return AmethystUtils.coordinateKey(minChunkX >> sectionShift, minChunkZ >> sectionShift);
     }

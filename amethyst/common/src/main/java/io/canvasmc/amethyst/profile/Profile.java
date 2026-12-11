@@ -21,6 +21,8 @@ import io.canvasmc.amethyst.proto.Settings;
 import io.canvasmc.amethyst.sampler.Sampler;
 import io.canvasmc.amethyst.sampler.SamplerSettings;
 import io.canvasmc.amethyst.sampler.async.AsyncProfilerControl;
+import io.canvasmc.amethyst.timeline.Focus;
+import io.canvasmc.amethyst.timeline.FocusArea;
 import io.canvasmc.amethyst.timeline.TimelineRecorder;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.io.IOException;
@@ -266,6 +268,23 @@ public final class Profile {
         return finished;
     }
 
+    public CompletableFuture<Path> cancel() {
+        if (stopping.compareAndSet(false, true)) {
+            AmethystUtils.LOGGER.info("Cancelling profile {}", report.getFileName());
+            thread.execute(this::discard);
+        }
+
+        return finished;
+    }
+
+    public CompletableFuture<Path> finished() {
+        return finished;
+    }
+
+    public Path report() {
+        return report;
+    }
+
     public boolean stopping() {
         return stopping.get();
     }
@@ -447,6 +466,40 @@ public final class Profile {
         }
     }
 
+    private void discard() {
+        try {
+            ProfilerHooks.uninstall(session);
+            if (sampler != null && sampler.running()) {
+                sampler.stop();
+            }
+
+            for (final ProfilerModule module : modules) {
+                try {
+                    module.stop(context);
+                    module.close(context);
+                } catch (final Throwable thrown) {
+                    AmethystUtils.LOGGER.warn("The {} module failed to stop", module.id(), thrown);
+                }
+            }
+
+            ReportFiles.delete(parts);
+        } catch (final IOException | RuntimeException thrown) {
+            AmethystUtils.LOGGER.warn("Couldn't delete the parts of the cancelled profile in {}", parts, thrown);
+        } finally {
+            ACTIVE.compareAndSet(this, null);
+            thread.shutdown();
+            finished.cancel(false);
+        }
+    }
+
+    private static Metadata.Mode mode(@Nullable final Focus focus) {
+        return switch (focus) {
+            case null -> Metadata.Mode.MODE_ALL;
+            case FocusArea ignored -> Metadata.Mode.MODE_AREA;
+            case Focus.GlobalTick ignored -> Metadata.Mode.MODE_GLOBAL_TICK;
+        };
+    }
+
     private Metadata.Builder startMetadata() {
         final Settings.Builder recorded = Settings.newBuilder()
             .setTimeoutMs(settings.timeout().toMillis())
@@ -467,7 +520,7 @@ public final class Profile {
             .setStartNanoTime(clock.startNano())
             .setPlatformName(platform.name())
             .setPlatformVersion(platform.version())
-            .setMode(settings.focus() == null ? Metadata.Mode.MODE_ALL : Metadata.Mode.MODE_AREA)
+            .setMode(mode(settings.focus()))
             .setSettings(recorded)
             .setStartedBy(settings.startedBy())
             .addAllWarnings(context.warnings())
@@ -481,8 +534,8 @@ public final class Profile {
             out.setCpuEngine(cpuEngine);
         }
 
-        if (settings.focus() != null) {
-            out.setFocusArea(settings.focus().toProto());
+        if (settings.focus() instanceof FocusArea area) {
+            out.setFocusArea(area.toProto());
         }
 
         return out;
