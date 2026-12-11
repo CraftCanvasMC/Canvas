@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.zip.Deflater;
 import java.util.zip.GZIPOutputStream;
 
 public final class ReportFiles {
@@ -34,6 +35,8 @@ public final class ReportFiles {
     // internal sections start with _, they only live in the parts and are dropped when stitched
     public static final String PART_INFO = "_part";
     public static final String START_METADATA = "_metadata";
+
+    private static final int GZIP_BUFFER = 1 << 16;
 
     private ReportFiles() {
     }
@@ -62,7 +65,7 @@ public final class ReportFiles {
     public static void stitch(final Path parts, final List<Section> closing, final Path report) throws IOException {
         final List<Path> files = parts(parts);
         final Path temporary = report.resolveSibling(report.getFileName() + ".tmp");
-        try (final OutputStream out = new GZIPOutputStream(Files.newOutputStream(temporary))) {
+        try (final OutputStream out = new BetterGZIPOutStream(Files.newOutputStream(temporary))) {
             write(files, closing, out);
         } catch (final IOException | RuntimeException thrown) {
             // failed, delete the temporary file
@@ -158,5 +161,13 @@ public final class ReportFiles {
         }
 
         Report.newBuilder().setFormatVersion(FORMAT_VERSION).addAllSections(closing).build().writeTo(out);
+    }
+
+    private static final class BetterGZIPOutStream extends GZIPOutputStream {
+        // stitching only happens once per profile, so its worth the extra cpu usage for a smaller file
+        private BetterGZIPOutStream(final OutputStream out) throws IOException {
+            super(out, GZIP_BUFFER);
+            def.setLevel(Deflater.BEST_COMPRESSION);
+        }
     }
 }
