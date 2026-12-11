@@ -1,7 +1,7 @@
 package io.canvasmc.amethyst.sampler.jfr;
 
 import io.canvasmc.amethyst.AmethystUtils;
-import io.canvasmc.amethyst.proto.Frame;
+import io.canvasmc.amethyst.proto.FrameType;
 import io.canvasmc.amethyst.proto.Samples;
 import io.canvasmc.amethyst.source.SourceTable;
 import io.canvasmc.amethyst.table.IndexTable;
@@ -17,7 +17,7 @@ import one.jfr.StackTrace;
 
 final class StackTree {
 
-    // async-profiler frame types, the proto Frame.Type is each plus one:
+    // async-profiler frame types, the proto FrameType is each plus one:
     // - 0 - interpreted
     // - 1 - jit
     // - 2 - inlined
@@ -94,7 +94,7 @@ final class StackTree {
 
     private int frame(final JfrReader reader, final long methodId, final byte type, final int line) {
         final Method method = chunkMethods.computeIfAbsent(methodId, (id) -> method(reader, id));
-        final int protoType = type >= 0 && type <= MAX_FRAME_TYPE ? type + 1 : Frame.Type.TYPE_UNSPECIFIED_VALUE;
+        final int protoType = type >= 0 && type <= MAX_FRAME_TYPE ? type + 1 : FrameType.FRAME_TYPE_UNSPECIFIED_VALUE;
         return frames.add(new FrameKey(method, line, protoType));
     }
 
@@ -118,15 +118,13 @@ final class StackTree {
     void write(final Samples.Builder out) {
         out.addAllStrings(strings.unwritten());
         for (final FrameKey frame : frames.unwritten()) {
-            out.addFrames(
-                Frame.newBuilder()
-                    .setClassName(frame.method.className)
-                    .setMethodName(frame.method.name)
-                    .setSignature(frame.method.signature)
-                    .setLine(frame.line)
-                    .setTypeValue(frame.type)
-                    .setSource(frame.method.source)
-            );
+            out
+                .addFrameClassName(frame.method.className)
+                .addFrameMethodName(frame.method.name)
+                .addFrameSignature(frame.method.signature)
+                .addFrameLine(frame.line)
+                .addFrameTypeValue(frame.type)
+                .addFrameSource(frame.method.source);
         }
 
         // parents always come before their children, so the distance is never zero
