@@ -31,7 +31,7 @@ public final class TimelineRecorder implements RegionListener {
     private final int sectionShift;
 
     @Nullable
-    private final FocusArea focus;
+    private final Focus focus;
 
     // area mode: every handle the area was in, in order, and the same as a set for lookups
     private final LongArrayList focusChain = new LongArrayList();
@@ -51,7 +51,7 @@ public final class TimelineRecorder implements RegionListener {
         final LongSupplier nanoTime,
         final int sectionShift,
         @Nullable
-        final FocusArea focus
+        final Focus focus
     ) {
         this.clock = clock;
         this.nanoTime = nanoTime;
@@ -66,7 +66,7 @@ public final class TimelineRecorder implements RegionListener {
         final ProfileClock clock,
         final int sectionShift,
         @Nullable
-        final FocusArea focus
+        final Focus focus
     ) {
         this(clock, System::nanoTime, sectionShift, focus);
     }
@@ -76,9 +76,9 @@ public final class TimelineRecorder implements RegionListener {
         // the focus split, and this new region holds the area, so it's the focus now
         final boolean holdsArea =
             focusSplitting
-            && focus != null
-            && focus.world().equals(world)
-            && contains(sections, focus.anchorSection(sectionShift));
+            && focus instanceof FocusArea area
+            && area.world().equals(world)
+            && contains(sections, area.anchorSection(sectionShift));
 
         if (holdsArea) {
             focusSplitting = false;

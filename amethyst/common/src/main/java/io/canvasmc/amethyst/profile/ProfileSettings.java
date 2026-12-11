@@ -2,7 +2,7 @@ package io.canvasmc.amethyst.profile;
 
 import io.canvasmc.amethyst.PlatformImplementation;
 import io.canvasmc.amethyst.sampler.SamplerSettings;
-import io.canvasmc.amethyst.timeline.FocusArea;
+import io.canvasmc.amethyst.timeline.Focus;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collection;
@@ -19,7 +19,7 @@ public record ProfileSettings(
     Collection<String> without,
     int sectionShift,
     @Nullable
-    FocusArea focus,
+    Focus focus,
     String startedBy
 ) {
     public static final Duration DEFAULT_METRIC_INTERVAL = Duration.ofSeconds(1L);
