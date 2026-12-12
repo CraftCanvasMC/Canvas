@@ -109,13 +109,13 @@ public final class HandleTicks {
             final long start = clock.sinceStartMicros(starts.getLong(i));
             out.addTickStartMicrosDelta(start - previous)
                 .addTickDurationMicros(durations.getLong(i) / 1000L)
-                .addTasksNs(tasksNanos.getLong(i))
+                .addTasksMicros(tasksNanos.getLong(i) / 1000L)
                 .addTasksRuns(tasksRuns.getInt(i));
             previous = start;
         }
 
         if (rowsWritten == 0 && !starts.isEmpty()) {
-            out.setLeadingTasksNs(leadingNanos).setLeadingTasksRuns(leadingRuns);
+            out.setLeadingTasksMicros(leadingNanos / 1000L).setLeadingTasksRuns(leadingRuns);
         }
 
         rowsWritten += starts.size();
