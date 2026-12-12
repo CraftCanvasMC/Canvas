@@ -6,6 +6,7 @@ import io.canvasmc.amethyst.proto.PartInfo;
 import io.canvasmc.amethyst.proto.Report;
 import io.canvasmc.amethyst.proto.Section;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -14,8 +15,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
-import java.util.zip.Deflater;
-import java.util.zip.GZIPOutputStream;
+import org.tukaani.xz.LZMA2Options;
+import org.tukaani.xz.UnsupportedOptionsException;
+import org.tukaani.xz.XZOutputStream;
 
 public final class ReportFiles {
 
@@ -36,7 +38,10 @@ public final class ReportFiles {
     public static final String PART_INFO = "_part";
     public static final String START_METADATA = "_metadata";
 
-    private static final int GZIP_BUFFER = 1 << 16;
+    private static final int BUFFER = 1 << 16;
+    private static final int XZ_PRESET = 6;
+    private static final int XZ_DICTIONARY = 4 << 20;
+    private static final int XZ_DEPTH_LIMIT = 512;
 
     private ReportFiles() {
     }
@@ -65,7 +70,7 @@ public final class ReportFiles {
     public static void stitch(final Path parts, final List<Section> closing, final Path report) throws IOException {
         final List<Path> files = parts(parts);
         final Path temporary = report.resolveSibling(report.getFileName() + ".tmp");
-        try (final OutputStream out = new BetterGZIPOutStream(Files.newOutputStream(temporary))) {
+        try (final OutputStream out = xz(Files.newOutputStream(temporary))) {
             write(files, closing, out);
         } catch (final IOException | RuntimeException thrown) {
             // failed, delete the temporary file
@@ -163,11 +168,20 @@ public final class ReportFiles {
         Report.newBuilder().setFormatVersion(FORMAT_VERSION).addAllSections(closing).build().writeTo(out);
     }
 
-    private static final class BetterGZIPOutStream extends GZIPOutputStream {
-        // stitching only happens once per profile, so its worth the extra cpu usage for a smaller file
-        private BetterGZIPOutStream(final OutputStream out) throws IOException {
-            super(out, GZIP_BUFFER);
-            def.setLevel(Deflater.BEST_COMPRESSION);
+    // stitching only happens once per profile, so its worth the extra cpu usage for a smaller file
+    private static OutputStream xz(final OutputStream out) throws IOException {
+        final LZMA2Options options;
+        try {
+            options = new LZMA2Options(XZ_PRESET);
+        } catch (final UnsupportedOptionsException thrown) {
+            throw new IOException(thrown);
         }
+
+        // setup options
+        options.setDictSize(XZ_DICTIONARY);
+        options.setNiceLen(LZMA2Options.NICE_LEN_MAX);
+        options.setDepthLimit(XZ_DEPTH_LIMIT);
+
+        return new XZOutputStream(new BufferedOutputStream(out, BUFFER), options);
     }
 }

@@ -5,6 +5,7 @@ plugins {
 dependencies {
     api("me.bechberger:ap-loader-all:4.6-14")
     api("com.google.protobuf:protobuf-java:4.30.1")
+    implementation("org.tukaani:xz:1.10")
 
     compileOnly("org.jspecify:jspecify:1.0.0")
     compileOnly("org.jetbrains:annotations:26.1.0")
