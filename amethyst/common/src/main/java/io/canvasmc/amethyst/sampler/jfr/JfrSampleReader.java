@@ -3,6 +3,7 @@ package io.canvasmc.amethyst.sampler.jfr;
 import io.canvasmc.amethyst.AmethystUtils;
 import io.canvasmc.amethyst.ProfileClock;
 import io.canvasmc.amethyst.attribution.ThreadIntervals;
+import io.canvasmc.amethyst.proto.SampleSet;
 import io.canvasmc.amethyst.proto.Samples;
 import io.canvasmc.amethyst.proto.ThreadInfo;
 import io.canvasmc.amethyst.source.SourceTable;
@@ -41,6 +42,7 @@ public final class JfrSampleReader {
     private final List<ThreadInfo> threads = new ObjectArrayList<>();
     private final SampleColumns cpu = new SampleColumns();
     private final SampleColumns wall = new SampleColumns();
+    private final IdleColumns idle;
     private final SampleColumns allocation = new SampleColumns();
     private final SampleColumns lock = new SampleColumns();
 
@@ -64,6 +66,7 @@ public final class JfrSampleReader {
         this.wallIntervalNanos = wallIntervalNanos;
         this.sources = sources;
         this.stacks = new StackTree(this.sources);
+        this.idle = new IdleColumns(wallIntervalNanos);
         this.threadIndex.defaultReturnValue(-1);
         this.intervals.defaultReturnValue(ThreadIntervals.View.EMPTY);
     }
@@ -147,15 +150,15 @@ public final class JfrSampleReader {
             return;
         }
 
-        into.add(
-            clock.sinceStartMicros(nanoTime),
-            stacks.stack(reader, event.stackTraceId),
-            thread,
-            handle,
-            ran.phase(entry),
-            value,
-            className
-        );
+        final int phase = ran.phase(entry);
+        final long timeMicros = clock.sinceStartMicros(nanoTime);
+        final int stack = stacks.stack(reader, event.stackTraceId);
+        if (into == wall && handle == -1L && phase == SampleSet.Phase.PHASE_NONE_VALUE) {
+            idle.add(timeMicros, stack, thread, value / wallIntervalNanos);
+            return;
+        }
+
+        into.add(timeMicros, stack, thread, handle, phase, value, className);
     }
 
     private int thread(final JfrReader reader, final int tid) {
@@ -188,6 +191,7 @@ public final class JfrSampleReader {
         writtenThreads = threads.size();
         out.setCpu(cpu.write(cpuEnabled, stacks::stringPosition));
         out.setWall(wall.write(true, stacks::stringPosition));
+        out.setIdle(idle.write());
         out.setAllocation(allocation.write(allocationEnabled, stacks::stringPosition));
         out.setLock(lock.write(lockEnabled, stacks::stringPosition));
         sources.write(out);
