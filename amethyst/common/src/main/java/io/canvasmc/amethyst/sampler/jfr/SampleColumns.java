@@ -4,6 +4,7 @@ import io.canvasmc.amethyst.proto.SampleSet;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongArrays;
+import java.util.function.IntUnaryOperator;
 
 // one kind of sample, one column per field, until the part is written
 final class SampleColumns {
@@ -37,7 +38,7 @@ final class SampleColumns {
     }
 
     // JFR isnt sorted by time, so we need to sort by time, then clear
-    SampleSet write(final boolean enabled) {
+    SampleSet write(final boolean enabled, final IntUnaryOperator stringPosition) {
         final SampleSet.Builder out = SampleSet.newBuilder().setEnabled(enabled);
         final int size = times.size();
         final long[] timeArray = times.elements();
@@ -56,7 +57,7 @@ final class SampleColumns {
                 .addHandle(handles.getLong(i))
                 .addPhaseValue(phases.getInt(i))
                 .addValue(values.getLong(i))
-                .addClassName(classNames.getInt(i));
+                .addClassName(stringPosition.applyAsInt(classNames.getInt(i)));
             lastTimeMicros = timeArray[i];
         }
 

@@ -10,6 +10,7 @@ import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.nio.charset.StandardCharsets;
+import java.util.Comparator;
 import one.jfr.ClassRef;
 import one.jfr.JfrReader;
 import one.jfr.MethodRef;
@@ -116,12 +117,12 @@ final class StackTree {
     }
 
     void write(final Samples.Builder out) {
-        out.addAllStrings(strings.unwritten());
+        out.addAllStrings(strings.unwrittenSorted(Comparator.naturalOrder()));
         for (final FrameKey frame : frames.unwritten()) {
             out
-                .addFrameClassName(frame.method.className)
-                .addFrameMethodName(frame.method.name)
-                .addFrameSignature(frame.method.signature)
+                .addFrameClassName(strings.position(frame.method.className))
+                .addFrameMethodName(strings.position(frame.method.name))
+                .addFrameSignature(strings.position(frame.method.signature))
                 .addFrameLine(frame.line)
                 .addFrameTypeValue(frame.type)
                 .addFrameSource(frame.method.source);
@@ -133,6 +134,10 @@ final class StackTree {
         }
 
         writtenNodes = nodeParents.size();
+    }
+
+    int stringPosition(final int index) {
+        return index < 0 ? index : strings.position(index);
     }
 
     private static String symbol(final JfrReader reader, final long id) {
