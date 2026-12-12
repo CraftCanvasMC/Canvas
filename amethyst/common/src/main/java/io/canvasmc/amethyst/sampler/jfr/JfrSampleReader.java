@@ -186,10 +186,10 @@ public final class JfrSampleReader {
         stacks.write(out);
         out.addAllThreads(threads.subList(writtenThreads, threads.size()));
         writtenThreads = threads.size();
-        out.setCpu(cpu.write(cpuEnabled));
-        out.setWall(wall.write(true));
-        out.setAllocation(allocation.write(allocationEnabled));
-        out.setLock(lock.write(lockEnabled));
+        out.setCpu(cpu.write(cpuEnabled, stacks::stringPosition));
+        out.setWall(wall.write(true, stacks::stringPosition));
+        out.setAllocation(allocation.write(allocationEnabled, stacks::stringPosition));
+        out.setLock(lock.write(lockEnabled, stacks::stringPosition));
         sources.write(out);
         return out.build();
     }
