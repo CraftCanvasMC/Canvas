@@ -130,7 +130,9 @@ final class StackTree {
 
         // parents always come before their children, so the distance is never zero
         for (int i = writtenNodes; i < nodeParents.size(); i++) {
-            out.addNodeParentDistance(i - nodeParents.getInt(i)).addNodeFrame(nodeFrames.getInt(i));
+            out
+                .addNodeParentDistance(i - nodeParents.getInt(i))
+                .addNodeFrame(nodeFrames.getInt(i));
         }
 
         writtenNodes = nodeParents.size();

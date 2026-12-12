@@ -27,6 +27,7 @@ public interface PlatformImplementation {
         if (instance == null) {
             throw new IllegalStateException("The platform implementation hasnt been set yet");
         }
+
         return instance;
     }
 
@@ -42,6 +43,7 @@ public interface PlatformImplementation {
             if (Holder.INSTANCE != null) {
                 throw new IllegalStateException("The platform implementation was already set");
             }
+
             Holder.INSTANCE = implementation;
         }
     }

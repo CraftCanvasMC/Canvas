@@ -11,6 +11,8 @@ import java.nio.file.Path;
  *     where to read it from
  * @param format
  *     how to parse it
+ *
+ * @author dueris
  */
 public record ConfigFile(String name, Path path, Format format) {
     public enum Format {

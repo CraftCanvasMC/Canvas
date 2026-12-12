@@ -20,26 +20,24 @@ public final class AsyncProfilerControl {
     private AsyncProfilerControl() {
     }
 
-    /**
-     * Gets the reason for if this is unsupported
-     *
-     * @return {@code null} if it is supported, otherwise it's not supported :/
-     */
+    // null if its supported, otherwise its not supported :/
     @Nullable
     public static String unsupportedReason() {
         if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("windows")) {
             return "async-profiler only supports Linux and macOS";
         }
+
         if (!AsyncProfilerLoader.isSupported()) {
             return "async-profiler doesn't support this platform (" + System.getProperty("os.arch") + ")";
         }
+
         return null;
     }
 
     public static String version() {
         try {
             return profiler().getVersion();
-        } catch (final ProfilerException ignored) {
+        } catch (final ProfilerException _) {
             return "unknown";
         }
     }
@@ -98,8 +96,13 @@ public final class AsyncProfilerControl {
             command.append(",event=wall,interval=").append(wall);
         }
         else {
-            command.append(",event=").append(engine).append(",interval=").append(settings.cpuInterval().toNanos())
-                .append(",wall=").append(wall);
+            command
+                .append(",event=")
+                .append(engine)
+                .append(",interval=")
+                .append(settings.cpuInterval().toNanos())
+                .append(",wall=")
+                .append(wall);
         }
 
         // only limits wall, cpu still samples every thread
@@ -107,6 +110,7 @@ public final class AsyncProfilerControl {
         if (settings.allocation()) {
             command.append(",alloc=").append(settings.allocationInterval());
         }
+
         if (settings.lock()) {
             command.append(",lock=").append(settings.lockThreshold().toNanos());
         }
@@ -116,18 +120,21 @@ public final class AsyncProfilerControl {
     }
 
     private static synchronized AsyncProfiler profiler() {
-        if (PROFILER == null) {
-            final String unsupported = unsupportedReason();
-            if (unsupported != null) {
-                throw new ProfilerException(unsupported);
-            }
-
-            try {
-                PROFILER = AsyncProfilerLoader.load();
-            } catch (final IOException | RuntimeException | UnsatisfiedLinkError thrown) {
-                throw new ProfilerException("Couldn't load async-profiler: " + thrown.getMessage(), thrown);
-            }
+        if (PROFILER != null) {
+            return PROFILER;
         }
+
+        final String unsupported = unsupportedReason();
+        if (unsupported != null) {
+            throw new ProfilerException(unsupported);
+        }
+
+        try {
+            PROFILER = AsyncProfilerLoader.load();
+        } catch (final IOException | RuntimeException | UnsatisfiedLinkError thrown) {
+            throw new ProfilerException("Couldn't load async-profiler: " + thrown.getMessage(), thrown);
+        }
+
         return PROFILER;
     }
 }

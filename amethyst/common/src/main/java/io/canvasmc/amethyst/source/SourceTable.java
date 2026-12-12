@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  */
 public final class SourceTable {
 
-    // lambdas and hidden classes can't be looked up by name, their host class can
+    // lambdas and hidden classes cant be looked up by name, their host class can
     private static final Pattern GENERATED_SUFFIX = Pattern.compile("\\$\\$Lambda.*|\\.0x.*");
 
     private final SourceResolver resolver;
@@ -34,7 +34,7 @@ public final class SourceTable {
             // add all platform sources
             resolver.known().forEach(sources::add);
         } catch (final Throwable thrown) {
-            // works without them, they just aren't listed until sampled :rgb_shrug:
+            // works without them, they just arent listed until sampled :rgb_shrug:
             AmethystUtils.LOGGER.debug("The platform couldn't list its sources", thrown);
         }
     }

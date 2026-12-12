@@ -5,11 +5,12 @@ import com.google.gson.JsonObject;
 import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 final class ConfigFilter {
 
-    // always hidden, whatever the platform says, this is not stuff to be shared
+    // always hidden, whatever the platform says
     private static final List<String> ALWAYS = List.of(
         "server-ip",
         "motd",
@@ -38,8 +39,7 @@ final class ConfigFilter {
             .map((segment) -> Pattern.compile(
                 Arrays.stream(segment.replace("<dot>", ".").split("\\*", -1))
                     .map(Pattern::quote)
-                    .reduce((a, b) -> a + ".*" + b)
-                    .orElse("")))
+                    .collect(Collectors.joining(".*"))))
             .toArray(Pattern[]::new);
     }
 

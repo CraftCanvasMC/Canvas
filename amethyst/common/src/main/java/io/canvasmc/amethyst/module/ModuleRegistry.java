@@ -33,15 +33,7 @@ public final class ModuleRegistry {
         return List.copyOf(FACTORIES.keySet());
     }
 
-    /**
-     * Makes the modules of a new profile
-     *
-     * @param without
-     *     ids to leave out, any case
-     *
-     * @throws IllegalArgumentException
-     *     naming an id that doesn't exist, with the ones that do
-     */
+    // ids in without are any case, an unknown one throws with the ones that exist
     @Unmodifiable
     public static List<ProfilerModule> create(final PlatformImplementation platform, final Collection<String> without) {
         final List<String> left = new ObjectArrayList<>();

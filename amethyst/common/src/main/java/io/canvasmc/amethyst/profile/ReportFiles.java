@@ -26,8 +26,7 @@ public final class ReportFiles {
     public static final String PARTS_SUFFIX = ".parts";
     public static final String PART_SUFFIX = ".part";
 
-    // note: we need the format like this so that when we sort files by their name
-    //       it will match numeric order properly so 10.part wont come before 2.part
+    // note: zero padded so sorting by name matches numeric order, 10.part wont come before 2.part
     public static final String NUM_FORM = "%05d";
 
     public static final String METADATA = "metadata";
@@ -73,7 +72,6 @@ public final class ReportFiles {
         try (final OutputStream out = xz(Files.newOutputStream(temporary))) {
             write(files, closing, out);
         } catch (final IOException | RuntimeException thrown) {
-            // failed, delete the temporary file
             Files.deleteIfExists(temporary);
             throw thrown;
         }
@@ -115,7 +113,8 @@ public final class ReportFiles {
             }
         }
 
-        metadata.setStopReason(Metadata.StopReason.STOP_REASON_RECOVERED)
+        metadata
+            .setStopReason(Metadata.StopReason.STOP_REASON_RECOVERED)
             .setParts(files.size())
             .setDurationMicros(endMicros)
             .addWarnings(
@@ -165,7 +164,11 @@ public final class ReportFiles {
             kept.build().writeTo(out);
         }
 
-        Report.newBuilder().setFormatVersion(FORMAT_VERSION).addAllSections(closing).build().writeTo(out);
+        Report.newBuilder()
+            .setFormatVersion(FORMAT_VERSION)
+            .addAllSections(closing)
+            .build()
+            .writeTo(out);
     }
 
     // stitching only happens once per profile, so its worth the extra cpu usage for a smaller file
@@ -173,8 +176,8 @@ public final class ReportFiles {
         final LZMA2Options options;
         try {
             options = new LZMA2Options(XZ_PRESET);
-        } catch (final UnsupportedOptionsException thrown) {
-            throw new IOException(thrown);
+        } catch (final UnsupportedOptionsException uoe) {
+            throw new IOException(uoe);
         }
 
         // setup options

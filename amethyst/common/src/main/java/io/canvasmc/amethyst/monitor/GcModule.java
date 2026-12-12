@@ -65,9 +65,9 @@ public final class GcModule implements ProfilerModule, NotificationListener {
     }
 
     @Override
-    public synchronized Gc write(final ModuleContext context, final Part part) {
-        final Gc out = this.part.build();
-        this.part = Gc.newBuilder();
+    public synchronized Gc write(final ModuleContext context, final Part _part) {
+        final Gc out = part.build();
+        part = Gc.newBuilder();
         return out;
     }
 
@@ -77,7 +77,7 @@ public final class GcModule implements ProfilerModule, NotificationListener {
             if (collector instanceof NotificationEmitter emitter) {
                 try {
                     emitter.removeNotificationListener(this);
-                } catch (final ListenerNotFoundException ignored) {
+                } catch (final ListenerNotFoundException _) {
                     // already gone?
                 }
             }
@@ -116,7 +116,8 @@ public final class GcModule implements ProfilerModule, NotificationListener {
         }
 
         // ms precision is all the JVM gives us
-        event.setId(cycle.getId())
+        event
+            .setId(cycle.getId())
             .setStartMicros((jvmStartMillis + cycle.getStartTime()) * 1_000L - profileStartMicros)
             .setDurationMicros(cycle.getDuration() * 1_000L)
             .setName(info.getGcName())

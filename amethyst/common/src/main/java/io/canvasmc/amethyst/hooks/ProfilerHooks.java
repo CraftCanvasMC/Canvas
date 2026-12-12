@@ -2,6 +2,11 @@ package io.canvasmc.amethyst.hooks;
 
 import org.jspecify.annotations.Nullable;
 
+/**
+ * Where the platform hooks find the running {@link HookSession}, at most one at a time
+ *
+ * @author dueris
+ */
 public final class ProfilerHooks {
 
     @Nullable

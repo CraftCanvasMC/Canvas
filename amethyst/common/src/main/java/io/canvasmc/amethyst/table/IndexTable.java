@@ -7,6 +7,7 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.stream.IntStream;
 import org.jetbrains.annotations.UnmodifiableView;
 
 /**
@@ -54,11 +55,7 @@ public final class IndexTable<T> {
 
     public List<T> unwrittenSorted(final Comparator<? super T> order) {
         final int size = values.size() - written;
-        final int[] sorted = new int[size];
-        for (int i = 0; i < size; i++) {
-            sorted[i] = written + i;
-        }
-
+        final int[] sorted = IntStream.range(written, values.size()).toArray();
         IntArrays.quickSort(sorted, (a, b) -> order.compare(values.get(a), values.get(b)));
 
         positions.size(values.size());

@@ -54,14 +54,7 @@ public final class NetworkModule<C, P> implements ProfilerModule {
         return new NetworkModule<>(platform.network());
     }
 
-    /**
-     * The network module of the running profile, null when nothing is profiling or the profiler left it out
-     *
-     * @param <C>
-     *     the platform connection type, the one its {@link PlatformImplementation#network()} reads
-     * @param <P>
-     *     the platform packet type
-     */
+    // null when nothing is profiling or the profiler left it out
     @Nullable
     @SuppressWarnings("unchecked")
     public static <C, P> NetworkModule<C, P> active() {
@@ -86,15 +79,15 @@ public final class NetworkModule<C, P> implements ProfilerModule {
             }
 
             final long handle = traffic.lastHandle;
-            if (!context.keeps(handle)) {
-                traffic.resetCounts();
-            }
-            else {
+            if (context.keeps(handle)) {
                 final Row row = rows.computeIfAbsent(handle, (_) -> new Row());
                 traffic.drainInto(row);
                 if (!closed) {
                     row.connections++;
                 }
+            }
+            else {
+                traffic.resetCounts();
             }
 
             if (closed) {
@@ -121,15 +114,15 @@ public final class NetworkModule<C, P> implements ProfilerModule {
     }
 
     @Override
-    public Network write(final ModuleContext context, final Part part) {
+    public Network write(final ModuleContext context, final Part _part) {
         // only the types new since the previous part, their index is their place in the table
         synchronized (typeTable) {
-            this.part.addAllPacketTypes(typeTable.subList(writtenTypes, typeTable.size()));
+            part.addAllPacketTypes(typeTable.subList(writtenTypes, typeTable.size()));
             writtenTypes = typeTable.size();
         }
 
-        final Network out = this.part.build();
-        this.part = Network.newBuilder();
+        final Network out = part.build();
+        part = Network.newBuilder();
         return out;
     }
 
@@ -163,18 +156,19 @@ public final class NetworkModule<C, P> implements ProfilerModule {
             return known;
         }
 
-        return types.computeIfAbsent(
-            packet.getClass(), (_) -> {
-                final PacketType described = PacketType.newBuilder()
-                    .setName(platform.describePacket(packet))
-                    .setDirection(in ? PacketType.Direction.DIRECTION_INBOUND : PacketType.Direction.DIRECTION_OUTBOUND)
-                    .build();
-                synchronized (typeTable) {
-                    typeTable.add(described);
-                    return typeTable.size() - 1;
-                }
+        final PacketType.Direction direction = in
+            ? PacketType.Direction.DIRECTION_INBOUND
+            : PacketType.Direction.DIRECTION_OUTBOUND;
+        return types.computeIfAbsent(packet.getClass(), (_) -> {
+            final PacketType described = PacketType.newBuilder()
+                .setName(platform.describePacket(packet))
+                .setDirection(direction)
+                .build();
+            synchronized (typeTable) {
+                typeTable.add(described);
+                return typeTable.size() - 1;
             }
-        );
+        });
     }
 
     static final class Row {
