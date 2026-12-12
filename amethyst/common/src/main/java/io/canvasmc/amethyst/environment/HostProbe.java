@@ -8,7 +8,7 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import org.jspecify.annotations.Nullable;
 
-// small reads of the host the environment modules need, every one falls back instead of throwing
+// host reads for the environment modules, every one falls back instead of throwing
 final class HostProbe {
 
     static final String OS = System.getProperty("os.name", "unknown");
@@ -32,14 +32,18 @@ final class HostProbe {
                 .orElse(OS);
         }
 
-        final String mac = IS_MAC ? exec("sw_vers", "-productVersion") : null;
-        return mac == null ? OS : "macOS " + mac;
+        if (!IS_MAC) {
+            return OS;
+        }
+
+        final String version = exec("sw_vers", "-productVersion");
+        return version == null ? OS : "macOS " + version;
     }
 
     static List<String> lines(final Path path) {
         try {
             return Files.isReadable(path) ? Files.readAllLines(path) : List.of();
-        } catch (final IOException ignored) {
+        } catch (final IOException _) {
             return List.of();
         }
     }
@@ -57,7 +61,7 @@ final class HostProbe {
     ) {
         try {
             return value == null ? fallback : Long.parseLong(value.trim());
-        } catch (final NumberFormatException ignored) {
+        } catch (final NumberFormatException _) {
             return fallback;
         }
     }
@@ -72,9 +76,9 @@ final class HostProbe {
             }
 
             return new String(process.getInputStream().readAllBytes()).trim();
-        } catch (final IOException ignored) {
+        } catch (final IOException _) {
             return null;
-        } catch (final InterruptedException ignored) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
             return null;
         }

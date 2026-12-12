@@ -65,7 +65,7 @@ public final class JfrSampleReader {
         this.cpuIntervalNanos = cpuIntervalNanos;
         this.wallIntervalNanos = wallIntervalNanos;
         this.sources = sources;
-        this.stacks = new StackTree(this.sources);
+        this.stacks = new StackTree(sources);
         this.idle = new IdleColumns(wallIntervalNanos);
         this.threadIndex.defaultReturnValue(-1);
         this.intervals.defaultReturnValue(ThreadIntervals.View.EMPTY);
@@ -85,11 +85,11 @@ public final class JfrSampleReader {
         for (final ThreadIntervals.View thread : intervals) {
             this.intervals.put(thread.threadId(), thread);
             // a thread that ran a handle HAS TO BE a game thread
-            this.gameThreads.add(thread.threadId());
+            gameThreads.add(thread.threadId());
         }
 
         this.keepHandle = keepHandle;
-        this.chunk = Long.MIN_VALUE;
+        chunk = Long.MIN_VALUE;
 
         try (final JfrReader reader = new JfrReader(jfr.toString())) {
             Event event;
@@ -99,8 +99,7 @@ public final class JfrSampleReader {
                 }
 
                 switch (event) {
-                    // the reader hides which event a sample came from, but only wall samples carry a thread
-                    // state, cpu samples are always the default one
+                    // only wall samples carry a thread state, cpu ones are always the default
                     case ExecutionSample sample when sample.threadState != defaultState ->
                         record(reader, wall, sample, sample.samples() * wallIntervalNanos, -1);
                     case ExecutionSample sample -> record(reader, cpu, sample, sample.samples() * cpuIntervalNanos, -1);
@@ -122,9 +121,7 @@ public final class JfrSampleReader {
         stacks.newChunk();
         defaultState = defaultState(reader);
 
-        // with clock=monotonic the raw ticks are System.nanoTime(), but some platforms' monotonic clock isn't the
-        // jvms, so check before trusting it because u can never be too sure ig
-
+        // some platforms monotonic clock isnt the jvms, so check before trusting it, u can never be too sure ig
         final long expected = clock.startNano() + (reader.chunkStartNanos - clock.startEpochNanos());
         monotonic =
             reader.ticksPerSec == AmethystUtils.ONE_S_NANOS
@@ -142,6 +139,7 @@ public final class JfrSampleReader {
         final long nanoTime = monotonic
             ? event.time
             : clock.startNano() + reader.eventTimeToNanos(event.time) - clock.startEpochNanos();
+
         final int thread = thread(reader, event.tid);
         final ThreadIntervals.View ran = intervals.get(threads.get(thread).getJavaId());
         final int entry = ran.find(nanoTime);
@@ -170,7 +168,7 @@ public final class JfrSampleReader {
         final Long javaId = reader.javaThreads.get(tid);
         final String name = reader.threads.get(tid);
         final long id = javaId == null ? -1L : javaId;
-
+        final int index = threads.size();
         threads.add(
             ThreadInfo.newBuilder()
                 .setJavaId(id)
@@ -179,9 +177,9 @@ public final class JfrSampleReader {
                 .setGame(gameThreads.contains(id))
                 .build()
         );
-        threadIndex.put(tid, threads.size() - 1);
 
-        return threads.size() - 1;
+        threadIndex.put(tid, index);
+        return index;
     }
 
     public Samples write(final boolean cpuEnabled, final boolean allocationEnabled, final boolean lockEnabled) {
@@ -200,13 +198,16 @@ public final class JfrSampleReader {
 
     private static int defaultState(final JfrReader reader) {
         final Map<Integer, String> states = reader.enums.get(THREAD_STATES);
-        if (states != null) {
-            for (final Map.Entry<Integer, String> state : states.entrySet()) {
-                if (state.getValue().equals(DEFAULT_STATE)) {
-                    return state.getKey();
-                }
+        if (states == null) {
+            return 0;
+        }
+
+        for (final Map.Entry<Integer, String> state : states.entrySet()) {
+            if (state.getValue().equals(DEFAULT_STATE)) {
+                return state.getKey();
             }
         }
+
         return 0;
     }
 }

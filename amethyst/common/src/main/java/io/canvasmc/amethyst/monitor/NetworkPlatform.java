@@ -7,6 +7,8 @@ package io.canvasmc.amethyst.monitor;
  *     the platform connection type
  * @param <P>
  *     the platform packet type
+ *
+ * @author dueris
  */
 public interface NetworkPlatform<C, P> {
     NetworkPlatform<?, ?> NONE = (_) -> NetworkModule.NO_HANDLE;
@@ -15,7 +17,7 @@ public interface NetworkPlatform<C, P> {
      * Which region a connection belongs to, called on the profiler thread every metric interval, so it must NEVER touch
      * the connections player state beyond reading where it is
      *
-     * @return the handle of the region owning the connections player, or {@link NetworkModule#NO_HANDLE} when it isn't
+     * @return the handle of the region owning the connections player, or {@link NetworkModule#NO_HANDLE} when it isnt
      *     owned by anything (login?)
      */
     long connectionHandle(final C connection);

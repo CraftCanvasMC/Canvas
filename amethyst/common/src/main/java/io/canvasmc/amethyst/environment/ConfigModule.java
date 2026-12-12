@@ -52,14 +52,16 @@ public final class ConfigModule implements ProfilerModule {
 
             try (final Reader reader = Files.newBufferedReader(file.path())) {
                 final JsonElement parsed = parse(reader, file.format());
-                if (parsed != null) {
-                    filter.apply(parsed);
-                    configs.addFiles(
-                        io.canvasmc.amethyst.proto.ConfigFile.newBuilder()
-                            .setPath(file.name())
-                            .setJson(GSON.toJson(parsed))
-                    );
+                if (parsed == null) {
+                    continue;
                 }
+
+                filter.apply(parsed);
+                configs.addFiles(
+                    io.canvasmc.amethyst.proto.ConfigFile.newBuilder()
+                        .setPath(file.name())
+                        .setJson(GSON.toJson(parsed))
+                );
             } catch (final IOException | RuntimeException thrown) {
                 // a broken config shouldnt fail the whole report
                 context.warn("Couldn't package config \"" + file.name() + "\": " + thrown.getMessage());
@@ -78,7 +80,7 @@ public final class ConfigModule implements ProfilerModule {
     }
 
     @Nullable
-    static JsonElement parse(final Reader reader, final ConfigFile.Format format) throws IOException {
+    private static JsonElement parse(final Reader reader, final ConfigFile.Format format) throws IOException {
         return switch (format) {
             case PROPERTIES -> {
                 final Properties properties = new Properties();

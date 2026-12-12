@@ -1,13 +1,13 @@
 package io.canvasmc.amethyst.environment;
 
-import java.io.IOException;
-import java.nio.file.DirectoryStream;
-import java.nio.file.Files;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
@@ -24,6 +24,8 @@ import org.jetbrains.annotations.VisibleForTesting;
  *     distinct cores over every socket, the logical count when unknown
  * @param cpus
  *     the online logical cpus by id, empty when not linux
+ *
+ * @author dueris
  */
 public record CpuTopology(
     String model,
@@ -72,12 +74,11 @@ public record CpuTopology(
 
             try (final DirectoryStream<Path> indexes = Files.newDirectoryStream(cpu.resolve("cache"), "index*")) {
                 for (final Path index : indexes) {
-                    caches.put(
-                        HostProbe.firstLine(index.resolve("level")) + HostProbe.firstLine(index.resolve("type")),
-                        readInt(index.resolve("id"))
-                    );
+                    final String level = HostProbe.firstLine(index.resolve("level"));
+                    final String type = HostProbe.firstLine(index.resolve("type"));
+                    caches.put(level + type, readInt(index.resolve("id")));
                 }
-            } catch (final IOException ignored) {
+            } catch (final IOException _) {
                 // no cache info for this cpu
             }
 
@@ -101,7 +102,9 @@ public record CpuTopology(
     }
 
     public String report() {
-        final StringBuilder out = new StringBuilder("CPU Model: ").append(model).append('\n')
+        final StringBuilder out = new StringBuilder("CPU Model: ")
+            .append(model)
+            .append('\n')
             .append("====================================\n")
             .append(String.format(Locale.ROOT, "%-5s %-6s %-7s %s%n", "CPU", "CORE", "SOCKET", "L1d:L1i:L2:L3"));
         for (final LogicalCpu cpu : cpus) {
@@ -128,11 +131,13 @@ public record CpuTopology(
         try {
             for (final String range : online == null ? new String[0] : online.trim().split(",")) {
                 final String[] bounds = range.split("-");
-                for (int id = Integer.parseInt(bounds[0]); id <= Integer.parseInt(bounds[bounds.length - 1]); id++) {
+                final int first = Integer.parseInt(bounds[0]);
+                final int last = Integer.parseInt(bounds[bounds.length - 1]);
+                for (int id = first; id <= last; id++) {
                     ids.add(id);
                 }
             }
-        } catch (final NumberFormatException ignored) {
+        } catch (final NumberFormatException _) {
             ids.clear();
         }
 

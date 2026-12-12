@@ -14,6 +14,7 @@ import java.lang.management.RuntimeMXBean;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.jspecify.annotations.Nullable;
 
 public final class SystemModule implements ProfilerModule {
@@ -45,41 +46,51 @@ public final class SystemModule implements ProfilerModule {
         final int logical = Runtime.getRuntime().availableProcessors();
         final CpuTopology topology = CpuTopology.read();
 
+        final SystemInfo.Cpu.Builder cpu = SystemInfo.Cpu.newBuilder()
+            .setModel(topology.model())
+            .setLogicalCores(logical)
+            .setPhysicalCores(topology.physicalCores())
+            .setArch(arch)
+            .setMaxFrequencyMhz(HostProbe.maxFrequencyMhz())
+            .addAllTopology(topology.cpus().stream().map(SystemModule::logicalCpu).toList());
+
+        final SystemInfo.Memory.Builder memory = SystemInfo.Memory.newBuilder()
+            .setPhysicalTotal(os.getTotalMemorySize())
+            .setPhysicalFree(os.getFreeMemorySize())
+            .setSwapTotal(os.getTotalSwapSpaceSize())
+            .setSwapFree(os.getFreeSwapSpaceSize());
+
+        final SystemInfo.Os.Builder system = SystemInfo.Os.newBuilder()
+            .setName(HostProbe.OS)
+            .setVersion(version)
+            .setArch(arch)
+            .setDistribution(HostProbe.distribution())
+            .setKernel(version)
+            .setLoadAverage(os.getSystemLoadAverage());
+
+        final List<String> collectors = ManagementFactory.getGarbageCollectorMXBeans().stream()
+            .map(GarbageCollectorMXBean::getName)
+            .toList();
+
+        final SystemInfo.Jvm.Builder jvm = SystemInfo.Jvm.newBuilder()
+            .setVmName(runtime.getVmName())
+            .setVmVendor(runtime.getVmVendor())
+            .setVmVersion(runtime.getVmVersion())
+            .setJavaVersion(System.getProperty("java.version", "unknown"))
+            .setRuntimeVersion(Runtime.version().toString())
+            .addAllInputArguments(runtime.getInputArguments())
+            .setStartEpochMillis(runtime.getStartTime())
+            .setUptimeMs(runtime.getUptime())
+            .addAllGarbageCollectors(collectors)
+            .setHeapInit(heap.getInit())
+            .setHeapMax(heap.getMax())
+            .setAvailableProcessors(logical);
+
         final SystemInfo.Builder info = SystemInfo.newBuilder()
-            .setCpu(SystemInfo.Cpu.newBuilder()
-                        .setModel(topology.model())
-                        .setLogicalCores(logical)
-                        .setPhysicalCores(topology.physicalCores())
-                        .setArch(arch)
-                        .setMaxFrequencyMhz(HostProbe.maxFrequencyMhz())
-                        .addAllTopology(topology.cpus().stream().map(SystemModule::logicalCpu).toList()))
-            .setMemory(SystemInfo.Memory.newBuilder()
-                           .setPhysicalTotal(os.getTotalMemorySize())
-                           .setPhysicalFree(os.getFreeMemorySize())
-                           .setSwapTotal(os.getTotalSwapSpaceSize())
-                           .setSwapFree(os.getFreeSwapSpaceSize()))
-            .setOs(SystemInfo.Os.newBuilder()
-                       .setName(HostProbe.OS)
-                       .setVersion(version)
-                       .setArch(arch)
-                       .setDistribution(HostProbe.distribution())
-                       .setKernel(version)
-                       .setLoadAverage(os.getSystemLoadAverage()))
-            .setJvm(SystemInfo.Jvm.newBuilder()
-                        .setVmName(runtime.getVmName())
-                        .setVmVendor(runtime.getVmVendor())
-                        .setVmVersion(runtime.getVmVersion())
-                        .setJavaVersion(System.getProperty("java.version", "unknown"))
-                        .setRuntimeVersion(Runtime.version().toString())
-                        .addAllInputArguments(runtime.getInputArguments())
-                        .setStartEpochMillis(runtime.getStartTime())
-                        .setUptimeMs(runtime.getUptime())
-                        .addAllGarbageCollectors(ManagementFactory.getGarbageCollectorMXBeans().stream()
-                                                     .map(GarbageCollectorMXBean::getName)
-                                                     .toList())
-                        .setHeapInit(heap.getInit())
-                        .setHeapMax(heap.getMax())
-                        .setAvailableProcessors(logical));
+            .setCpu(cpu)
+            .setMemory(memory)
+            .setOs(system)
+            .setJvm(jvm);
 
         final Path directory = platform.directory();
         try {

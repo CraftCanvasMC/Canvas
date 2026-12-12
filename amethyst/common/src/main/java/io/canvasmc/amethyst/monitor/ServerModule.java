@@ -45,11 +45,12 @@ public final class ServerModule implements ProfilerModule {
 
     @Override
     public void start(final ModuleContext context) {
-        if (allocated() < 0L) {
+        final long allocated = allocated();
+        if (allocated < 0L) {
             context.warn("The JVM doesn't report thread allocation, server allocation is always 0");
         }
 
-        lastAllocated = allocated();
+        lastAllocated = allocated;
         lastGcCount = collectors(GarbageCollectorMXBean::getCollectionCount);
         lastGcTime = collectors(GarbageCollectorMXBean::getCollectionTime);
     }
@@ -80,7 +81,8 @@ public final class ServerModule implements ProfilerModule {
         for (final MemoryPoolMXBean pool : pools) {
             // null once the pool is no longer valid
             final MemoryUsage usage = pool.getUsage();
-            sample.addPoolUsed(usage == null ? 0L : usage.getUsed())
+            sample
+                .addPoolUsed(usage == null ? 0L : usage.getUsed())
                 .addPoolCommitted(usage == null ? 0L : usage.getCommitted());
         }
 
@@ -97,16 +99,16 @@ public final class ServerModule implements ProfilerModule {
     }
 
     @Override
-    public Server write(final ModuleContext context, final Part part) {
-        if (part.first()) {
-            this.part.addAllPlatformMetricNames(metricNames);
+    public Server write(final ModuleContext context, final Part _part) {
+        if (_part.first()) {
+            part.addAllPlatformMetricNames(metricNames);
             for (final MemoryPoolMXBean pool : pools) {
-                this.part.addMemoryPoolNames(pool.getName());
+                part.addMemoryPoolNames(pool.getName());
             }
         }
 
-        final Server out = this.part.build();
-        this.part = Server.newBuilder();
+        final Server out = part.build();
+        part = Server.newBuilder();
         return out;
     }
 
@@ -117,7 +119,7 @@ public final class ServerModule implements ProfilerModule {
             : -1L;
     }
 
-    // note: reports -1 when the jvm cant tell
+    // note: a collector reports -1 when it cant tell, count it as 0
     private long collectors(final ToLongFunction<GarbageCollectorMXBean> value) {
         long total = 0L;
         for (final GarbageCollectorMXBean collector : collectors) {

@@ -47,13 +47,12 @@ public final class ThreadIntervals {
             drop++;
         }
 
-        // remove everything from the first idx <-> the drop idx
         times.removeElements(0, drop);
         handles.removeElements(0, drop);
         phases.removeElements(0, drop);
     }
 
-    // representation of a copy of a thread entries sorted by time
+    // a copy of a threads entries, sorted by time
     public record View(long threadId, long[] times, long[] handles, byte[] phases) {
         public static final View EMPTY = new View(-1L, new long[0], new long[0], new byte[0]);
 
@@ -70,6 +69,7 @@ public final class ThreadIntervals {
                     high = middle - 1;
                 }
             }
+
             return high;
         }
 

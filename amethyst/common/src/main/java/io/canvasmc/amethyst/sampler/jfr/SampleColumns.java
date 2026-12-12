@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongArrays;
 import java.util.function.IntUnaryOperator;
+import java.util.stream.IntStream;
 
 // one kind of sample, one column per field, until the part is written
 final class SampleColumns {
@@ -37,16 +38,12 @@ final class SampleColumns {
         classNames.add(className);
     }
 
-    // JFR isnt sorted by time, so we need to sort by time, then clear
+    // jfr isnt sorted by time, so sort it first, then clear
     SampleSet write(final boolean enabled, final IntUnaryOperator stringPosition) {
         final SampleSet.Builder out = SampleSet.newBuilder().setEnabled(enabled);
         final int size = times.size();
         final long[] timeArray = times.elements();
-        final int[] order = new int[size];
-
-        for (int i = 0; i < size; i++) {
-            order[i] = i;
-        }
+        final int[] order = IntStream.range(0, size).toArray();
         LongArrays.radixSortIndirect(order, timeArray, 0, size, true);
 
         for (final int i : order) {

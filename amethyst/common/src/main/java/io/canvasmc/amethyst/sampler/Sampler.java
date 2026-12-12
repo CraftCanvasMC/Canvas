@@ -64,19 +64,13 @@ public final class Sampler {
         if (!running) {
             return;
         }
+
         gameThreads.add(thread);
         AsyncProfilerControl.addThread(thread);
         reader.addGameThread(thread.threadId());
     }
 
-    /**
-     * Finishes the current recording and continues into a new file
-     *
-     * @param next
-     *     the file the recording continues in
-     * @param warn
-     *     gets the engines that couldn't restart
-     */
+    // finishes the current recording and continues in next, warn gets the engines that couldnt restart
     public synchronized void rotate(final Path next, final Consumer<String> warn) {
         if (!running) {
             throw new ProfilerException("The sampler isn't running");
@@ -99,6 +93,7 @@ public final class Sampler {
         if (!running) {
             throw new ProfilerException("The sampler isn't running");
         }
+
         AsyncProfilerControl.stop();
         running = false;
     }

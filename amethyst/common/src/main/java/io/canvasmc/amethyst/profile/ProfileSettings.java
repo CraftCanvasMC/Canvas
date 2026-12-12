@@ -42,7 +42,7 @@ public record ProfileSettings(
         without = List.copyOf(without);
     }
 
-    // read from the platform each time, never in a constant, so nothing reads it before it is set
+    // read from the platform each time, a constant would read it before its set
     public static Duration defaultPartInterval(final PlatformImplementation platform) {
         return Duration.ofSeconds(platform.partCycleSeconds());
     }

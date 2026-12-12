@@ -107,7 +107,8 @@ public final class HandleTicks {
         long previous = 0L;
         for (int i = 0; i < starts.size(); i++) {
             final long start = clock.sinceStartMicros(starts.getLong(i));
-            out.addTickStartMicrosDelta(start - previous)
+            out
+                .addTickStartMicrosDelta(start - previous)
                 .addTickDurationMicros(durations.getLong(i) / 1000L)
                 .addTasksMicros(tasksNanos.getLong(i) / 1000L)
                 .addTasksRuns(tasksRuns.getInt(i));

@@ -72,10 +72,10 @@ public final class Profile {
     private final AtomicBoolean stopping = new AtomicBoolean();
     private final CompletableFuture<Path> finished = new CompletableFuture<>();
 
-    private volatile Metadata.@Nullable StopReason stopReason;
-
     @Nullable
     private final Sampler sampler;
+
+    private volatile Metadata.@Nullable StopReason stopReason;
 
     // only touched on the profile thread once started
     private int partIndex;
@@ -135,7 +135,6 @@ public final class Profile {
         }
 
         try {
-            // we are allowed to start now, begin
             profile.begin();
         } catch (final RuntimeException | IOException thrown) {
             AmethystUtils.LOGGER.error("Profile {} couldn't start", profile.report.getFileName(), thrown);
@@ -164,7 +163,7 @@ public final class Profile {
 
         try (final DirectoryStream<Path> dirs = Files.newDirectoryStream(directory, glob)) {
             dirs.forEach(leftovers::add);
-        } catch (final NoSuchFileException ignored) {
+        } catch (final NoSuchFileException _) {
             return List.of();
         } catch (final IOException ioe) {
             AmethystUtils.LOGGER.warn("Couldn't look for profiles to recover in {}: {}", directory, ioe.getMessage());
@@ -172,6 +171,7 @@ public final class Profile {
         }
 
         leftovers.sort(null);
+
         final List<Path> recovered = new ObjectArrayList<>();
         for (final Path parts : leftovers) {
             if (!Files.isDirectory(parts) || (running != null && running.parts.equals(parts))) {
@@ -257,7 +257,7 @@ public final class Profile {
         modules.forEach((module) -> module.close(context));
         try {
             ReportFiles.delete(parts);
-        } catch (final IOException ignored) {
+        } catch (final IOException _) {
             // the parts folder is empty, recovery skips it
         }
     }
@@ -348,18 +348,17 @@ public final class Profile {
 
         final long now = System.nanoTime();
         final Part part = new Part(partIndex, partStart, now, last);
-        final Report.Builder out = Report.newBuilder().setFormatVersion(ReportFiles.FORMAT_VERSION)
-            .addSections(ReportFiles.section(
-                ReportFiles.PART_INFO, PartInfo.newBuilder()
-                    .setIndex(part.index())
-                    .setFromMicros(clock.sinceStartMicros(part.fromNano()))
-                    .setToMicros(clock.sinceStartMicros(part.toNano()))
-                    .build()
-            ));
+        final PartInfo info = PartInfo.newBuilder()
+            .setIndex(part.index())
+            .setFromMicros(clock.sinceStartMicros(part.fromNano()))
+            .setToMicros(clock.sinceStartMicros(part.toNano()))
+            .build();
+        final Report.Builder out = Report.newBuilder()
+            .setFormatVersion(ReportFiles.FORMAT_VERSION)
+            .addSections(ReportFiles.section(ReportFiles.PART_INFO, info));
 
         if (part.first()) {
-            // include the start metadata so a recovered report knows
-            // about the profile if the server dies before it stops
+            // so a recovered report still knows about the profile if the server dies before it stops
             out.addSections(ReportFiles.section(ReportFiles.START_METADATA, startMetadata().build()));
         }
 
@@ -395,7 +394,7 @@ public final class Profile {
         partStart = now;
     }
 
-    // ends the recording of this part, continues into the next one unless it's the last, and reads it
+    // ends this parts recording, starts the next unless its the last, then reads it
     private void samples(final Report.Builder out, final long now, final boolean last) {
         final Sampler sampler = this.sampler;
         final Path recorded = jfr;
@@ -418,7 +417,7 @@ public final class Profile {
             if (sampler.running()) {
                 try {
                     sampler.stop();
-                } catch (final ProfilerException ignored) {
+                } catch (final ProfilerException _) {
                     // already stopped
                 }
             }
@@ -442,7 +441,7 @@ public final class Profile {
 
         try {
             Files.deleteIfExists(recorded);
-        } catch (final IOException ignored) {
+        } catch (final IOException _) {
             // the parts folder goes at the end anyway
         }
     }
@@ -473,6 +472,7 @@ public final class Profile {
             final Section metadata = ReportFiles.section(ReportFiles.METADATA, metadata(reason, end));
             ReportFiles.stitch(parts, List.of(metadata), report);
             ReportFiles.delete(parts);
+
             AmethystUtils.LOGGER.info(
                 "Saved profile {} ({} parts, {}s)",
                 report,
@@ -516,11 +516,11 @@ public final class Profile {
         }
     }
 
-    private static Metadata.Mode mode(@Nullable final Focus focus) {
+    private static Metadata.Mode mode(final @Nullable Focus focus) {
         return switch (focus) {
             case null -> Metadata.Mode.MODE_ALL;
-            case FocusArea ignored -> Metadata.Mode.MODE_AREA;
-            case Focus.GlobalTick ignored -> Metadata.Mode.MODE_GLOBAL_TICK;
+            case FocusArea _ -> Metadata.Mode.MODE_AREA;
+            case Focus.GlobalTick _ -> Metadata.Mode.MODE_GLOBAL_TICK;
         };
     }
 
@@ -529,9 +529,11 @@ public final class Profile {
             .setTimeoutMs(settings.timeout().toMillis())
             .setMetricIntervalMs(settings.metricInterval().toMillis())
             .setPartIntervalMs(settings.partInterval().toMillis());
+
         final SamplerSettings sampled = settings.sampler();
         if (sampled != null) {
-            recorded.setCpuIntervalNs(sampled.cpuInterval().toNanos())
+            recorded
+                .setCpuIntervalNs(sampled.cpuInterval().toNanos())
                 .setWallIntervalNs(sampled.wallInterval().toNanos())
                 .setAllocationEnabled(sampled.allocation())
                 .setAllocationInterval(sampled.allocationInterval())
@@ -609,7 +611,7 @@ public final class Profile {
 
         @Override
         public void warn(final String message) {
-            // every warning reaches the console once, repeats only go to the report
+            // console gets each warning once, repeats only go to the report
             if (warnings.add(message)) {
                 AmethystUtils.LOGGER.warn(message);
             }

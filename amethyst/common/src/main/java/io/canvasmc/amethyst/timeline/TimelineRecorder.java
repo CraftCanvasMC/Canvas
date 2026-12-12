@@ -33,7 +33,7 @@ public final class TimelineRecorder implements RegionListener {
     @Nullable
     private final Focus focus;
 
-    // area mode: every handle the area was in, in order, and the same as a set for lookups
+    // area mode: every handle the area was in, in order, and as a set
     private final LongArrayList focusChain = new LongArrayList();
     private final LongOpenHashSet followed = new LongOpenHashSet();
     private final IndexTable<String> worlds = new IndexTable<>();
@@ -43,7 +43,7 @@ public final class TimelineRecorder implements RegionListener {
     private final List<MetricRow> metricRows = new ObjectArrayList<>();
     private final Long2ObjectOpenHashMap<@Nullable HandleTicks> ticks = new Long2ObjectOpenHashMap<>();
 
-    // the focus split, and the new region holding the area isn't created yet
+    // the focus split, and the new region holding the area isnt created yet
     private boolean focusSplitting;
 
     public TimelineRecorder(
@@ -73,7 +73,7 @@ public final class TimelineRecorder implements RegionListener {
 
     @Override
     public synchronized void created(final String world, final long handle, final long[] sections) {
-        // the focus split, and this new region holds the area, so it's the focus now
+        // the focus split, and this new region holds the area, so its the focus now
         final boolean holdsArea =
             focusSplitting
             && focus instanceof FocusArea area
@@ -141,13 +141,15 @@ public final class TimelineRecorder implements RegionListener {
         @Nullable
         final String world
     ) {
-        HandleTicks existing = ticks.get(handle);
-        if (existing == null) {
-            existing = new HandleTicks(clock, handle, world == null ? -1 : worlds.add(world), nanoTime.getAsLong());
-            ticks.put(handle, existing);
+        final HandleTicks existing = ticks.get(handle);
+        if (existing != null) {
+            return existing;
         }
 
-        return existing;
+        final int worldIndex = world == null ? -1 : worlds.add(world);
+        final HandleTicks created = new HandleTicks(clock, handle, worldIndex, nanoTime.getAsLong());
+        ticks.put(handle, created);
+        return created;
     }
 
     public synchronized void snapshot(final String world, final Collection<Region> regions) {
@@ -155,11 +157,14 @@ public final class TimelineRecorder implements RegionListener {
         final RegionSnapshot.Builder snapshot = RegionSnapshot.newBuilder()
             .setTimeMicros(timeMicros)
             .setWorld(worlds.add(world));
+
         for (final Region region : regions) {
-            if (focus == null || region.handle() == current()) {
-                snapshot.addRegions(sections(region.handle(), region.sections()));
-                metricRows.add(metricRow(timeMicros, region.handle(), region.metrics()).build());
+            if (focus != null && region.handle() != current()) {
+                continue;
             }
+
+            snapshot.addRegions(sections(region.handle(), region.sections()));
+            metricRows.add(metricRow(timeMicros, region.handle(), region.metrics()));
         }
 
         // area mode and the focus isnt in this world
@@ -170,7 +175,7 @@ public final class TimelineRecorder implements RegionListener {
 
     public synchronized void globalMetrics(final Object2LongMap<String> metrics) {
         if (keeps(0L)) {
-            metricRows.add(metricRow(clock.sinceStartMicros(nanoTime.getAsLong()), 0L, metrics).build());
+            metricRows.add(metricRow(clock.sinceStartMicros(nanoTime.getAsLong()), 0L, metrics));
         }
     }
 
@@ -208,7 +213,8 @@ public final class TimelineRecorder implements RegionListener {
             }
         }
 
-        out.addAllEvents(events)
+        out
+            .addAllEvents(events)
             .addAllSnapshots(snapshots)
             .addAllMetricRows(metricRows);
 
@@ -236,12 +242,15 @@ public final class TimelineRecorder implements RegionListener {
         final long @Nullable [] sections
     ) {
         final RegionEvent.Builder event = event(type, world, handle, related);
-        if (event != null) {
-            if (sections != null) {
-                event.addSections(sections(handle, sections));
-            }
-            events.add(event.build());
+        if (event == null) {
+            return;
         }
+
+        if (sections != null) {
+            event.addSections(sections(handle, sections));
+        }
+
+        events.add(event.build());
     }
 
     // null when area mode drops it, neither side of the event is in the focus lineage
@@ -260,6 +269,7 @@ public final class TimelineRecorder implements RegionListener {
             .setType(type)
             .setWorld(worlds.add(world))
             .setHandle(handle);
+
         for (final long other : related) {
             event.addRelated(other);
         }
@@ -273,39 +283,35 @@ public final class TimelineRecorder implements RegionListener {
                 return true;
             }
         }
+
         return false;
     }
 
-    private MetricRow.Builder metricRow(
+    private MetricRow metricRow(
         final long timeMicros,
         final long handle,
         final Object2LongMap<String> metrics
     ) {
-        final int[] indices = new int[metrics.size()];
-        final long[] values = new long[metrics.size()];
-
-        int count = 0;
-        int width = 0;
+        // indexed by metric name, gaps stay 0
+        final LongArrayList aligned = new LongArrayList();
         for (final Object2LongMap.Entry<String> metric : metrics.object2LongEntrySet()) {
-            indices[count] = metricNames.add(metric.getKey());
-            values[count] = metric.getLongValue();
-            width = Math.max(width, indices[count] + 1);
-            count++;
-        }
+            final int index = metricNames.add(metric.getKey());
+            if (index >= aligned.size()) {
+                aligned.size(index + 1);
+            }
 
-        final long[] aligned = new long[width];
-        for (int i = 0; i < count; i++) {
-            aligned[indices[i]] = values[i];
+            aligned.set(index, metric.getLongValue());
         }
 
         final MetricRow.Builder row = MetricRow.newBuilder()
             .setTimeMicros(timeMicros)
             .setHandle(handle);
-        for (final long value : aligned) {
-            row.addValues(value);
+
+        for (int i = 0; i < aligned.size(); i++) {
+            row.addValues(aligned.getLong(i));
         }
 
-        return row;
+        return row.build();
     }
 
     private static boolean contains(final long[] sections, final long section) {
@@ -314,6 +320,7 @@ public final class TimelineRecorder implements RegionListener {
                 return true;
             }
         }
+
         return false;
     }
 
