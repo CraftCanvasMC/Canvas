@@ -2,8 +2,8 @@ package io.canvasmc.amethyst.sampler.jfr;
 
 import io.canvasmc.amethyst.proto.SampleSet;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntArrays;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
-import it.unimi.dsi.fastutil.longs.LongArrays;
 import java.util.function.IntUnaryOperator;
 import java.util.stream.IntStream;
 
@@ -38,24 +38,26 @@ final class SampleColumns {
         classNames.add(className);
     }
 
-    // jfr isnt sorted by time, so sort it first, then clear
+    // by thread then time, back to back samples of one thread compress a lot better
     SampleSet write(final boolean enabled, final IntUnaryOperator stringPosition) {
         final SampleSet.Builder out = SampleSet.newBuilder().setEnabled(enabled);
-        final int size = times.size();
-        final long[] timeArray = times.elements();
-        final int[] order = IntStream.range(0, size).toArray();
-        LongArrays.radixSortIndirect(order, timeArray, 0, size, true);
+        final int[] order = IntStream.range(0, times.size()).toArray();
+        IntArrays.mergeSort(order, (a, b) -> {
+            final int byThread = Integer.compare(threads.getInt(a), threads.getInt(b));
+            return byThread != 0 ? byThread : Long.compare(times.getLong(a), times.getLong(b));
+        });
 
         for (final int i : order) {
+            final long timeMicros = times.getLong(i);
             out
-                .addTimeMicrosDelta(timeArray[i] - lastTimeMicros)
+                .addTimeMicrosDelta(timeMicros - lastTimeMicros)
                 .addStack(stacks.getInt(i))
                 .addThread(threads.getInt(i))
                 .addHandle(handles.getLong(i))
                 .addPhaseValue(phases.getInt(i))
                 .addValue(values.getLong(i))
                 .addClassName(stringPosition.applyAsInt(classNames.getInt(i)));
-            lastTimeMicros = timeArray[i];
+            lastTimeMicros = timeMicros;
         }
 
         times.clear();
