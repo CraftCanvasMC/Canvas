@@ -33,6 +33,7 @@ public final class JfrSampleReader {
     private final ProfileClock clock;
     private final long cpuIntervalNanos;
     private final long wallIntervalNanos;
+    private final boolean everything;
 
     // added to from any thread while running
     private final Set<Long> gameThreads = ConcurrentHashMap.newKeySet();
@@ -59,11 +60,13 @@ public final class JfrSampleReader {
         final ProfileClock clock,
         final long cpuIntervalNanos,
         final long wallIntervalNanos,
+        final boolean everything,
         final SourceTable sources
     ) {
         this.clock = clock;
         this.cpuIntervalNanos = cpuIntervalNanos;
         this.wallIntervalNanos = wallIntervalNanos;
+        this.everything = everything;
         this.sources = sources;
         this.stacks = new StackTree(sources);
         this.idle = new IdleColumns(wallIntervalNanos);
@@ -135,6 +138,11 @@ public final class JfrSampleReader {
         final long value,
         final int className
     ) {
+        // only record game threads unless told otherwise
+        if (!everything && !game(reader, event.tid)) {
+            return;
+        }
+
         // wall clock fallback, less precise but works everywhere so whatever
         final long nanoTime = monotonic
             ? event.time
@@ -157,6 +165,11 @@ public final class JfrSampleReader {
         }
 
         into.add(timeMicros, stack, thread, handle, phase, value, className);
+    }
+
+    private boolean game(final JfrReader reader, final int tid) {
+        final Long javaId = reader.javaThreads.get(tid);
+        return javaId != null && gameThreads.contains(javaId);
     }
 
     private int thread(final JfrReader reader, final int tid) {
