@@ -538,7 +538,8 @@ public final class Profile {
                 .setAllocationEnabled(sampled.allocation())
                 .setAllocationInterval(sampled.allocationInterval())
                 .setLockEnabled(sampled.lock())
-                .setLockThresholdNs(sampled.lockThreshold().toNanos());
+                .setLockThresholdNs(sampled.lockThreshold().toNanos())
+                .setEverything(sampled.everything());
         }
 
         final Metadata.Builder out = Metadata.newBuilder()

@@ -34,6 +34,7 @@ public final class Sampler {
             clock,
             settings.cpuInterval().toNanos(),
             settings.wallInterval().toNanos(),
+            settings.everything(),
             new SourceTable(platform)
         );
     }
