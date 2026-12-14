@@ -55,7 +55,7 @@ import org.jspecify.annotations.Nullable;
 public final class Profile {
 
     private static final AtomicReference<@Nullable Profile> ACTIVE = new AtomicReference<>();
-    private static final DateTimeFormatter FILE_DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
+    private static final DateTimeFormatter FILE_DATE = DateTimeFormatter.ofPattern("yyMMdd-HHmmss");
     private static final String FILE_PREFIX = "amethyst-";
 
     private final PlatformImplementation platform;
