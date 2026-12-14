@@ -250,10 +250,10 @@ index 0000000000000000000000000000000000000000..7104fde0fbff4eb87da95db2dc407106
 +}
 diff --git a/io/canvasmc/canvas/profiler/ProfilerCommand.java b/io/canvasmc/canvas/profiler/ProfilerCommand.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..0393f570be093734ddc0364b0705e637a426c798
+index 0000000000000000000000000000000000000000..4309fbad8b697d107d1e32603a5859f51d02d421
 --- /dev/null
 +++ b/io/canvasmc/canvas/profiler/ProfilerCommand.java
-@@ -0,0 +1,523 @@
+@@ -0,0 +1,529 @@
 +package io.canvasmc.canvas.profiler;
 +
 +import ca.spottedleaf.concurrentutil.util.Priority;
@@ -268,6 +268,7 @@ index 0000000000000000000000000000000000000000..0393f570be093734ddc0364b0705e637
 +import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 +import com.mojang.brigadier.tree.CommandNode;
 +import com.mojang.brigadier.tree.LiteralCommandNode;
++import io.canvasmc.amethyst.AmethystUtils;
 +import io.canvasmc.amethyst.PlatformImplementation;
 +import io.canvasmc.amethyst.module.ModuleRegistry;
 +import io.canvasmc.amethyst.monitor.ServerModule;
@@ -561,8 +562,13 @@ index 0000000000000000000000000000000000000000..0393f570be093734ddc0364b0705e637
 +        final String name = Util.getLevelName(world);
 +        final int centerX = (minX + maxX + 1) * 8;
 +        final int centerZ = (minZ + maxZ + 1) * 8;
-+        final Component loading = ProfilerFeedback.loading(chunks, centerX, centerZ, name);
-+        source.sendSuccess(() -> loading, false);
++        AmethystUtils.LOGGER.info(
++            "Loading {} chunks around [{}, {}] in {} for the area profile",
++            chunks,
++            centerX,
++            centerZ,
++            name
++        );
 +
 +        // the handle is only known on the region itself
 +        final LongFunction<FocusArea> area = (handle) -> new FocusArea(name, minX, minZ, maxX, maxZ, handle);
@@ -605,7 +611,7 @@ index 0000000000000000000000000000000000000000..0393f570be093734ddc0364b0705e637
 +            profile.finished().whenComplete((_, _) -> release.run());
 +        } catch (final Throwable thrown) {
 +            release.run();
-+            source.sendFailure(ProfilerFeedback.error("Couldn't start the area profile: " + thrown));
++            source.sendFailure(ProfilerFeedback.error("Couldn't start the area profile: " + thrown.getMessage()));
 +        } finally {
 +            AREA_STARTING.set(false);
 +        }
@@ -779,10 +785,10 @@ index 0000000000000000000000000000000000000000..0393f570be093734ddc0364b0705e637
 +}
 diff --git a/io/canvasmc/canvas/profiler/ProfilerFeedback.java b/io/canvasmc/canvas/profiler/ProfilerFeedback.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aaa5304ec5
+index 0000000000000000000000000000000000000000..f771afbd0da305af0c7094d8c3825977392b0d0d
 --- /dev/null
 +++ b/io/canvasmc/canvas/profiler/ProfilerFeedback.java
-@@ -0,0 +1,524 @@
+@@ -0,0 +1,498 @@
 +package io.canvasmc.canvas.profiler;
 +
 +import ca.spottedleaf.common.time.TickData;
@@ -870,50 +876,36 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +        );
 +    }
 +
-+    public static Component loading(final long chunks, final int blockX, final int blockZ, final String world) {
-+        return line(
-+            false,
-+            text("Loading ", PRIMARY),
-+            text(chunks + " chunks", INFORMATION),
-+            text(" around ", PRIMARY),
-+            text("[" + blockX + ", " + blockZ + "]", INFORMATION),
-+            text(" in ", PRIMARY),
-+            text(world, INFORMATION),
-+            text(ELLIPSIS, DIM)
-+        );
-+    }
-+
 +    public static Component started(final Profile profile) {
 +        final ProfileSettings settings = profile.settings();
 +        final List<Component> out = new ObjectArrayList<>();
 +
-+        final MutableComponent first = line(false, text("Profiler started on ", PRIMARY));
++        final MutableComponent first = line(false, text("Profiling ", PRIMARY));
 +        first.append(focus(profile));
 +        if (settings.timeout().isPositive()) {
-+            first.append(text(", stops in ", PRIMARY)).append(text(duration(settings.timeout()), INFORMATION));
++            first.append(text(" for ", PRIMARY)).append(text(duration(settings.timeout()), INFORMATION));
 +        }
 +
 +        out.add(first);
-+        out.add(line(false, text("Writing ", PRIMARY), file(profile.report(), settings)));
++        out.add(sub(text("Saving as ", PRIMARY).append(file(profile.report(), settings))));
++        out.add(sub(
++            Component.empty()
++                .append(command(STOP))
++                .append(text(" to save, ", DIM))
++                .append(command(CANCEL))
++                .append(text(" to drop", DIM))
++        ));
 +
 +        final List<String> off = off(settings);
 +        if (!off.isEmpty()) {
-+            out.add(sub(text("off: ", DIM).append(text(String.join(", ", off), SECONDARY))));
++            out.add(sub(text("Off: ", DIM).append(text(String.join(", ", off), SECONDARY))));
 +        }
-+
-+        out.add(line(
-+            false,
-+            command(STOP),
-+            text(" to save it, ", PRIMARY),
-+            command(CANCEL),
-+            text(" to drop it", PRIMARY)
-+        ));
 +
 +        return lines(out.toArray(Component[]::new));
 +    }
 +
 +    public static Component stopping() {
-+        return line(false, text("Stopping, writing the last part", PRIMARY), text(ELLIPSIS, DIM));
++        return line(false, text("Saving", PRIMARY), text(ELLIPSIS, DIM));
 +    }
 +
 +    public static Component cancelling() {
@@ -928,25 +920,21 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +        final Throwable thrown
 +    ) {
 +        if (thrown instanceof CancellationException) {
-+            return line(false, text("Cancelled, ", PRIMARY), text("nothing was saved", INFORMATION));
++            return line(false, text("Cancelled, nothing saved", PRIMARY));
 +        }
 +
 +        if (thrown != null || report == null) {
 +            final String why = thrown == null ? "unknown" : String.valueOf(thrown.getMessage());
 +            return error(
 +                "Couldn't save the report: " + why,
-+                text("Its parts are kept, the next start recovers them", DIM)
++                text("The parts are kept and recovered on the next start", DIM)
 +            );
 +        }
 +
 +        final MutableComponent saved = line(false);
 +        final Metadata.StopReason reason = profile.stopReason();
 +        if (reason == Metadata.StopReason.STOP_REASON_TIMEOUT) {
-+            saved
-+                .append(text("Reached its ", PRIMARY))
-+                .append(text(duration(profile.settings().timeout()), INFORMATION))
-+                .append(text(" timeout, ", PRIMARY))
-+                .append(text("saved ", GOOD));
++            saved.append(text("Time's up, ", PRIMARY)).append(text("saved ", GOOD));
 +        }
 +        else if (reason == Metadata.StopReason.STOP_REASON_SHUTDOWN) {
 +            saved.append(text("Server stopping, ", PRIMARY)).append(text("saved ", GOOD));
@@ -982,10 +970,11 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +        final Duration elapsed = Duration.ofNanos(now - profile.clock().startNano());
 +        final List<Component> out = new ObjectArrayList<>();
 +
++        final Component path = text(profile.report().toAbsolutePath().toString(), DIM);
 +        out.add(
 +            Component.empty()
 +                .append(text("Amethyst Profile", HEADER).withStyle(bold()))
-+                .append(text(SEPARATOR + base(profile.report()), DIM).withStyle(copy(profile.report())))
++                .append(text(SEPARATOR + base(profile.report()), DIM).withStyle(hover(path)))
 +        );
 +
 +        final MutableComponent mode = text("", PRIMARY);
@@ -999,7 +988,7 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +                .append(around(area));
 +        }
 +
-+        out.add(item("Mode: ", mode));
++        out.add(item("Profiling: ", mode));
 +
 +        final MutableComponent running = text(duration(elapsed), INFORMATION);
 +        if (settings.timeout().isPositive()) {
@@ -1010,10 +999,10 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +                .append(bar((double) elapsed.toNanos() / settings.timeout().toNanos()));
 +        }
 +        else {
-+            running.append(text(", no timeout", DIM));
++            running.append(text(" (no timeout)", DIM));
 +        }
 +
-+        out.add(item("Running: ", running));
++        out.add(item("Time: ", running));
 +
 +        final long interval = settings.partInterval().toNanos();
 +        final long intoPart = elapsed.toNanos() % interval;
@@ -1029,10 +1018,9 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +        out.add(item("Modules: ", modules(settings)));
 +        out.add(item("Started by: ", text(settings.startedBy(), INFORMATION)));
 +
-+        final MutableComponent warnings = profile.warnings().isEmpty()
-+            ? text("none", GOOD)
-+            : warnings(profile);
-+        out.add(item("Warnings: ", warnings));
++        if (!profile.warnings().isEmpty()) {
++            out.add(item("Warnings: ", warnings(profile)));
++        }
 +
 +        if (profile.stopping()) {
 +            out.add(item("Saving", text(ELLIPSIS, DIM)));
@@ -1064,7 +1052,7 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +
 +            final double share = util / TickRegions.getScheduler().getTotalThreadCount();
 +            return item(
-+                "Server now: ",
++                "Now: ",
 +                text(String.valueOf(regions), INFORMATION)
 +                    .append(text(regions == 1 ? " region at " : " regions at ", PRIMARY))
 +                    .append(text(percent(share), CommandUtil.getUtilisationColourRegion(share).value()))
@@ -1075,16 +1063,15 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +        final TickData.TickReportData report = focus instanceof Focus.GlobalTick
 +            ? RegionizedServer.getGlobalTickData().getTickReport15s(now)
 +            : report(chain.getLong(chain.size() - 1), now);
-+        final String label = focus instanceof Focus.GlobalTick ? "Global tick now: " : "Region now: ";
 +        if (report == null) {
-+            return item(label, text("no ticks yet", DIM));
++            return item("Now: ", text("no ticks yet", DIM));
 +        }
 +
 +        final double tps = report.tpsData().segmentAll().average();
 +        final double mspt = report.timePerTickData().segmentAll().average() / 1.0E6;
 +        final double util = report.utilisation();
 +        return item(
-+            label,
++            "Now: ",
 +            text(String.format(Locale.ROOT, "%.2f", tps), CommandUtil.getColourForTPS(tps).value())
 +                .append(text(" TPS at ", PRIMARY))
 +                .append(text(String.format(Locale.ROOT, "%.2f", mspt), CommandUtil.getColourForMSPT(mspt).value()))
@@ -1111,16 +1098,14 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +        return switch (profile.settings().focus()) {
 +            case null -> text("every region", INFORMATION);
 +            case Focus.GlobalTick _ -> text("the global tick", INFORMATION);
-+            case FocusArea area -> text("the ", PRIMARY)
-+                .append(around(area))
-+                .append(text(", targeting this area in focus mode", PRIMARY));
++            case FocusArea area -> text("the ", PRIMARY).append(around(area));
 +        };
 +    }
 +
 +    private static MutableComponent around(final FocusArea area) {
 +        final int x = (area.minChunkX() + area.maxChunkX() + 1) * 8;
 +        final int z = (area.minChunkZ() + area.maxChunkZ() + 1) * 8;
-+        return text("region around ", PRIMARY)
++        return text("region at ", PRIMARY)
 +            .append(text("[" + x + ", " + z + "]", INFORMATION))
 +            .append(text(" in ", PRIMARY))
 +            .append(text(area.world(), INFORMATION));
@@ -1191,7 +1176,7 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +        return text(BLOCK.repeat(filled), HEADER).append(text(BLOCK.repeat(BAR_SEGMENTS - filled), LIST));
 +    }
 +
-+    private static Component file(final Path report, final ProfileSettings settings) {
++    private static MutableComponent file(final Path report, final ProfileSettings settings) {
 +        final SamplerSettings sampler = settings.sampler();
 +        final MutableComponent details = text("Sampler: ", PRIMARY)
 +            .append(sampler(sampler))
@@ -1199,10 +1184,9 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +            .append(modules(settings))
 +            .append(text("\nParts every ", PRIMARY))
 +            .append(text(duration(settings.partInterval()), INFORMATION))
-+            .append(text("\nClick to copy the path", DIM));
++            .append(text("\n" + report.toAbsolutePath(), DIM));
 +
-+        return text(report.getFileName().toString(), SECONDARY)
-+            .withStyle((style) -> copy(report).apply(hover(details).apply(style)).withUnderlined(true));
++        return text(report.getFileName().toString(), SECONDARY).withStyle(hover(details));
 +    }
 +
 +    private static Component command(final String command) {
@@ -1267,10 +1251,6 @@ index 0000000000000000000000000000000000000000..bcabc3a0cd9b5a007a2e78d7bc9050aa
 +
 +    private static UnaryOperator<Style> hover(final Component text) {
 +        return (style) -> style.withHoverEvent(new HoverEvent.ShowText(text));
-+    }
-+
-+    private static UnaryOperator<Style> copy(final Path path) {
-+        return (style) -> style.withClickEvent(new ClickEvent.CopyToClipboard(path.toAbsolutePath().toString()));
 +    }
 +
 +    private static String base(final Path report) {
