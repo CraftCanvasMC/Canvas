@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dueris <duerismc@gmail.com>
+Date: Tue, 15 Dec 2026 01:54:04 -0700
+Subject: [PATCH] Optimize POI
+
+
+diff --git a/ca/spottedleaf/moonrise/patches/poi_lookup/PoiAccess.java b/ca/spottedleaf/moonrise/patches/poi_lookup/PoiAccess.java
+index 638f5cdd62c03edc6333e973a3875444dad8f8da..c7f35d32d49b606fd103860b0efd1f8bedbee804 100644
+--- a/ca/spottedleaf/moonrise/patches/poi_lookup/PoiAccess.java
++++ b/ca/spottedleaf/moonrise/patches/poi_lookup/PoiAccess.java
+@@ -329,6 +329,142 @@ public final class PoiAccess {
+         return ret.isEmpty() ? null : ret.get(0);
+     }
+ 
++    // Canvas start - optimize nearest poi search
++    private static boolean anyNearestCandidate(
++        final PoiManager poiStorage,
++        final Predicate<Holder<PoiType>> villagePlaceType,
++        final Predicate<? super PoiRecord> occupancyFilter,
++        final BlockPos sourcePosition,
++        final int range,
++        final double maxDistanceSquared,
++        final boolean load
++    ) {
++        final int lowerX = Mth.floor(sourcePosition.getX() - range) >> 4;
++        final int lowerZ = Mth.floor(sourcePosition.getZ() - range) >> 4;
++        final int upperX = Mth.floor(sourcePosition.getX() + range) >> 4;
++        final int upperZ = Mth.floor(sourcePosition.getZ() + range) >> 4;
++        final int centerX = sourcePosition.getX() >> 4;
++        final int centerZ = sourcePosition.getZ() >> 4;
++        final int radiusX = Math.max(centerX - lowerX, upperX - centerX);
++        final int radiusZ = Math.max(centerZ - lowerZ, upperZ - centerZ);
++        final int maxRadius = Math.max(radiusX, radiusZ);
++
++        for (int radius = 0; radius <= maxRadius; ++radius) {
++            for (int chunkX = centerX - radius; chunkX <= centerX + radius; ++chunkX) {
++                final int stepZ = radius == 0 || chunkX == centerX - radius || chunkX == centerX + radius
++                    ? 1
++                    : 2 * radius;
++                for (int chunkZ = centerZ - radius; chunkZ <= centerZ + radius; chunkZ += stepZ) {
++                    if (chunkX < lowerX || chunkX > upperX || chunkZ < lowerZ || chunkZ > upperZ) {
++                        continue;
++                    }
++
++                    if (anyNearestCandidateInChunk(
++                        poiStorage,
++                        villagePlaceType,
++                        occupancyFilter,
++                        sourcePosition,
++                        range,
++                        maxDistanceSquared,
++                        chunkX,
++                        chunkZ,
++                        load
++                    )) {
++                        return true;
++                    }
++                }
++            }
++        }
++
++        return false;
++    }
++
++    private static boolean anyNearestCandidateInChunk(
++        final PoiManager poiStorage,
++        final Predicate<Holder<PoiType>> villagePlaceType,
++        final Predicate<? super PoiRecord> occupancyFilter,
++        final BlockPos sourcePosition,
++        final int range,
++        final double maxDistanceSquared,
++        final int chunkX,
++        final int chunkZ,
++        final boolean load
++    ) {
++        final net.minecraft.server.level.ServerLevel world = poiStorage.moonrise$getWorld();
++        final int minSecY = WorldUtil.getMinSection(poiStorage.levelHeightAccessor);
++        final int maxSecY = WorldUtil.getMaxSection(poiStorage.levelHeightAccessor);
++
++        final int spx = sourcePosition.getX();
++        final int spy = sourcePosition.getY();
++        final int spz = sourcePosition.getZ();
++
++        final int centerY = Math.clamp(spy >> 4, minSecY, maxSecY);
++        final int minX = chunkX << 4;
++        final int minZ = chunkZ << 4;
++
++        // if this is too far then the search never reads this chunk
++        final double columnDistanceSquared = getSmallestDistanceSquared(
++            minX, centerY << 4, minZ,
++            minX | 15, (centerY << 4) | 15, minZ | 15,
++            spx, spy, spz
++        );
++        if (columnDistanceSquared > maxDistanceSquared) {
++            return false;
++        }
++
++        // the full search might never reach this chunk, so do a thread check instead of throwing here
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(world, chunkX, chunkZ)) {
++            return true;
++        }
++
++        final ca.spottedleaf.moonrise.patches.chunk_system.level.poi.PoiChunk
++            poiChunk = world.moonrise$getChunkTaskScheduler().chunkHolderManager.getPoiChunkIfLoaded(chunkX, chunkZ, true);
++        if (poiChunk == null) {
++            return load;
++        }
++
++        if (poiChunk.isEmpty()) {
++            return false;
++        }
++
++        for (int sectionY = minSecY; sectionY <= maxSecY; ++sectionY) {
++            final PoiSection poiSection = poiChunk.getSection(sectionY);
++            if (poiSection == null || poiSection.byType.isEmpty()) {
++                continue;
++            }
++
++            final double sectionDistanceSquared = getSmallestDistanceSquared(
++                minX, sectionY << 4, minZ,
++                minX | 15, (sectionY << 4) | 15, minZ | 15,
++                spx, spy, spz
++            );
++            if (sectionDistanceSquared > maxDistanceSquared) {
++                continue;
++            }
++
++            for (final Map.Entry<Holder<PoiType>, Set<PoiRecord>> entry : poiSection.byType.entrySet()) {
++                if (!villagePlaceType.test(entry.getKey())) {
++                    continue;
++                }
++
++                for (final PoiRecord poiData : entry.getValue()) {
++                    final BlockPos poiPosition = poiData.getPos();
++                    if (
++                        occupancyFilter.test(poiData)
++                        && Math.abs(poiPosition.getX() - spx) <= range
++                        && Math.abs(poiPosition.getZ() - spz) <= range
++                        && poiPosition.distSqr(sourcePosition) <= maxDistanceSquared
++                    ) {
++                        return true;
++                    }
++                }
++            }
++        }
++
++        return false;
++    }
++
++    // Canvas end - optimize nearest poi search
+     // finds the closest `max` poi entries.
+     public static void findNearestPoiRecords(final PoiManager poiStorage,
+                                              final Predicate<Holder<PoiType>> villagePlaceType,
+@@ -342,6 +478,11 @@ public final class PoiAccess {
+                                              final int max,
+                                              final List<PoiRecord> ret) {
+         final Predicate<? super PoiRecord> occupancyFilter = occupancy.getTest();
++        // Canvas start - optimize nearest poi search
++        if (!anyNearestCandidate(poiStorage, villagePlaceType, occupancyFilter, sourcePosition, range, maxDistanceSquared, load)) {
++            return;
++        }
++        // Canvas end - optimize nearest poi search
+ 
+         final Double2ObjectRBTreeMap<List<PoiRecord>> closestRecords = new Double2ObjectRBTreeMap<>();
+         int totalRecords = 0;
