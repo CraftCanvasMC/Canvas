@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Dueris <duerismc@gmail.com>
-Date: Thu, 17 Dec 2026 09:20:27 -0700
+Date: Mon, 21 Dec 2026 11:53:16 -0800
 Subject: [PATCH] Region Threading
 
 This patch and its contents is comprised of the following:
@@ -808,19 +808,37 @@ index 7ccd99800c2655f0c235c663e0938524fde9c0d6..4097410dccd851bf37e47bf869431ba2
              FeatureHooks.setPlayerChunkUnloadDelay(this.delayChunkUnloadsBy.ticks());
          }
      }
-diff --git a/src/main/java/io/papermc/paper/console/BrigadierCommandCompleter.java b/src/main/java/io/papermc/paper/console/BrigadierCommandCompleter.java
-index 7b93a182276b709eec13c3e6efcf7b553eee4d26..e435aa275b63dd8d6b696108b7b60cb09b427f6b 100644
---- a/src/main/java/io/papermc/paper/console/BrigadierCommandCompleter.java
-+++ b/src/main/java/io/papermc/paper/console/BrigadierCommandCompleter.java
-@@ -48,7 +48,7 @@ public final class BrigadierCommandCompleter {
-         final SuggestionBox.Result results = dispatcher.parse(new StringReader(line.line()), CommandSourceStackSuggestionContext.from(null, this.commandSourceStack.get()));
-         this.addCandidates(
-             candidates,
--            CompletableFuture.supplyAsync(() -> results.computeSuggestions(line.cursor()), this.server::scheduleOnMain)
-+            CompletableFuture.supplyAsync(() -> results.computeSuggestions(line.cursor()), io.papermc.paper.threadedregions.RegionizedServer.getInstance()::addTask) // Folia - region threading
-                 .thenCompose(Function.identity())
-                 .join()
-                 .getList(),
+diff --git a/src/main/java/io/papermc/paper/console/ConsoleCommandView.java b/src/main/java/io/papermc/paper/console/ConsoleCommandView.java
+index 872b15fe900db8ad657d3980b59072069232a32c..6d4e04b2eb4b9d70e7ab390d0062b99ec29883b9 100644
+--- a/src/main/java/io/papermc/paper/console/ConsoleCommandView.java
++++ b/src/main/java/io/papermc/paper/console/ConsoleCommandView.java
+@@ -119,7 +119,7 @@ public final class ConsoleCommandView {
+     private void scheduleOnce(final AtomicBoolean scheduled, final Runnable task) {
+         if (scheduled.compareAndSet(false, true)) {
+             // schedule rather than execute, so this is always deferred (and coalesced) even when called on the server thread
+-            this.server.schedule(this.server.wrapRunnable(() -> {
++            io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask((() -> { // Canvas - region threading
+                 scheduled.set(false);
+                 task.run();
+             }));
+@@ -183,7 +183,7 @@ public final class ConsoleCommandView {
+      * @return suggestions future
+      */
+     CompletableFuture<Suggestions> requestServerSuggestions(final String input) {
+-        return this.server.submit(() -> {
++        return CompletableFuture.supplyAsync(() -> { // Canvas - region threading
+             final CommandSourceStack source = this.server.createCommandSourceStack();
+             if (source == null) {
+                 return Suggestions.empty();
+@@ -195,7 +195,7 @@ public final class ConsoleCommandView {
+             return this.server.getCommands().suggestionBox()
+                 .parse(reader, CommandSourceStackSuggestionContext.from(null, source))
+                 .computeSuggestions();
+-        }).thenCompose(Function.identity());
++        }, io.papermc.paper.threadedregions.RegionizedServer.getInstance()::addTask).thenCompose(Function.identity()); // Canvas - region threading
+     }
+ 
+     /**
 diff --git a/src/main/java/io/papermc/paper/datapack/PaperDatapack.java b/src/main/java/io/papermc/paper/datapack/PaperDatapack.java
 index bbd709529c58d8b690f56c6f523008d7a04bfbcd..113b858e507326a6ebbc4d9b1658fed3cd16b86c 100644
 --- a/src/main/java/io/papermc/paper/datapack/PaperDatapack.java
@@ -1147,7 +1165,7 @@ index 0a27b468560ccf4b9588cd12d50c02e442f3024f..6369b13e1fcdbdb25dd9d6e4d3bffded
          ComponentLogger logger = ComponentLogger.logger(jul.getName());
          PluginProviderContext context = PluginProviderContextImpl.create(configuration, logger, source);
 diff --git a/src/main/java/io/papermc/paper/plugin/provider/type/spigot/SpigotPluginProviderFactory.java b/src/main/java/io/papermc/paper/plugin/provider/type/spigot/SpigotPluginProviderFactory.java
-index 5c40c3d0ea8e1e59d39d5f4da6377309119e784b..58571a07c0cdc6c74ef46005c45ad4077046a9bf 100644
+index 7ca60b1f8da7f70a5c05ab56f58db9ebbb47dedf..86fe5708ba9e73bec938a709056f9b1ad403e131 100644
 --- a/src/main/java/io/papermc/paper/plugin/provider/type/spigot/SpigotPluginProviderFactory.java
 +++ b/src/main/java/io/papermc/paper/plugin/provider/type/spigot/SpigotPluginProviderFactory.java
 @@ -26,6 +26,11 @@ class SpigotPluginProviderFactory implements PluginTypeFactory<SpigotPluginProvi
@@ -2579,27 +2597,18 @@ index f499c02b2ff2d436fbf7759f1e865e14f5268de7..55370d164a8cb155a6bbde66773de1d3
      }
  
 diff --git a/src/main/java/org/bukkit/craftbukkit/command/ConsoleCommandCompleter.java b/src/main/java/org/bukkit/craftbukkit/command/ConsoleCommandCompleter.java
-index 13c7992e48264bcbf93f577a21d89dcc1126f625..b81545f8e8a2c1e3fd0db293481ca0b1759fff00 100644
+index 98a782f752bd1128c4cad3cfe9955c821669a97b..f857b2df8feeecca6b610e43aecb2f7169d07568 100644
 --- a/src/main/java/org/bukkit/craftbukkit/command/ConsoleCommandCompleter.java
 +++ b/src/main/java/org/bukkit/craftbukkit/command/ConsoleCommandCompleter.java
-@@ -48,7 +48,7 @@ public class ConsoleCommandCompleter implements Completer {
-                         return syncEvent.callEvent() ? syncEvent.getCompletions() : com.google.common.collect.ImmutableList.of();
-                     }
-                 };
--                server.getServer().processQueue.add(syncCompletions);
-+                io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(syncCompletions); // Folia - region threading
-                 try {
-                     final List<String> legacyCompletions = syncCompletions.get();
-                     completions.removeIf(it -> !legacyCompletions.contains(it.suggestion())); // remove any suggestions that were removed
-@@ -80,7 +80,7 @@ public class ConsoleCommandCompleter implements Completer {
-                 return tabEvent.isCancelled() ? Collections.emptyList() : tabEvent.getCompletions();
-             }
-         };
--        server.getServer().processQueue.add(waitable); // Paper - Remove "this."
-+        io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(waitable); // Folia - region threading
+@@ -93,7 +93,7 @@ public class ConsoleCommandCompleter implements Completer {
+      * @return the result, or {@code null} if it failed or timed out
+      */
+     private <T> @Nullable T awaitOnMain(final Supplier<T> task) {
+-        final CompletableFuture<T> future = CompletableFuture.supplyAsync(task, this.server::scheduleOnMain);
++        final CompletableFuture<T> future = CompletableFuture.supplyAsync(task, io.papermc.paper.threadedregions.RegionizedServer.getInstance()::addTask); // Canvas - region threading
          try {
-             List<String> offers = waitable.get();
-             if (offers == null) {
+             return future.get(BrigadierCommandCompleter.COMPLETION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+         } catch (final TimeoutException e) {
 diff --git a/src/main/java/org/bukkit/craftbukkit/entity/AbstractProjectile.java b/src/main/java/org/bukkit/craftbukkit/entity/AbstractProjectile.java
 index 72863de5d5a135cea571b59f20bb3690087b0bda..31274c636c43afecfe7a8dd9e69985b313447865 100644
 --- a/src/main/java/org/bukkit/craftbukkit/entity/AbstractProjectile.java
@@ -4266,10 +4275,10 @@ index 999ccf4acdb50be8a7ef0fe4a7f687508fadcde1..80dafb9ce02b7ac7307eb8ea6fa22a76
      }
  
 diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
-index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc228f3812 100644
+index 1d8587ac69ddba5f25c77599867492d6add99472..029e1a509780a750b96440a0aac4174ee2c65b2e 100644
 --- a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
 +++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
-@@ -237,9 +237,9 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -240,9 +240,9 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
      private long lastPlayed = 0;
      private boolean hasPlayedBefore = false;
      private final ConversationTracker conversationTracker = new ConversationTracker();
@@ -4282,7 +4291,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
      private int hash = 0;
      private double health = 20;
      private boolean scaledHealth = false;
-@@ -248,6 +248,37 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -251,6 +251,37 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
      private BorderChangeListener clientWorldBorderListener = this.createWorldBorderListener();
      private long lastSaveTime; // Paper - getLastPlayed replacement API
      private @Nullable CraftScoreboard scoreboardOverride;
@@ -4320,7 +4329,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
  
      public CraftPlayer(CraftServer server, ServerPlayer entity) {
          super(server, entity);
-@@ -257,7 +288,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -260,7 +291,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      public ServerPlayer getHandle() {
@@ -4329,7 +4338,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
      }
  
      @Override
-@@ -660,13 +691,13 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -663,13 +694,13 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      public void kickPlayer(String message) {
@@ -4345,7 +4354,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
          final ServerGamePacketListenerImpl connection = this.getHandle().connection;
          if (connection != null) {
              connection.disconnect(message == null ? net.kyori.adventure.text.Component.empty() : message, cause);
-@@ -1310,6 +1341,11 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1313,6 +1344,11 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      protected boolean teleport0(Location location, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause, io.papermc.paper.entity.TeleportFlag... flags) {
@@ -4357,7 +4366,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
          if (this.getHandle().connection == null) {
              return false;
          }
-@@ -1344,6 +1380,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1347,6 +1383,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      public void loadData() {
@@ -4365,7 +4374,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
          this.server.getHandle().playerIo.load(this.getHandle().nameAndId())
              .map(tag -> TagValueInput.create(ProblemReporter.DISCARDING, this.server.getServer().registryAccess(), tag))
              .ifPresent(this.getHandle()::load);
-@@ -1351,6 +1388,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1354,6 +1391,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      public void saveData() {
@@ -4373,7 +4382,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
          this.server.getHandle().playerIo.save(this.getHandle());
      }
  
-@@ -1380,7 +1418,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1383,7 +1421,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
          final ServerLevel world = this.server.getServer().getLevel(respawnData.dimension());
          if (world == null) return null;
  
@@ -4382,7 +4391,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
              return CraftLocation.toBukkit(respawnData.pos(), world, respawnData.yaw(), respawnData.pitch());
          }
  
-@@ -1388,6 +1426,50 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1391,6 +1429,50 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
              .map(pos -> CraftLocation.toBukkit(pos.position(), world, pos.yaw(), pos.pitch()))
              .orElse(null);
      }
@@ -4433,7 +4442,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
  
      @Override
      public void setRespawnLocation(Location location, boolean override) {
-@@ -1412,6 +1494,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1415,6 +1497,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      public Collection<EnderPearl> getEnderPearls() {
@@ -4441,7 +4450,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
          return this.getHandle().getEnderPearls().stream().map((e) -> (EnderPearl) e.getBukkitEntity()).collect(Collectors.toList());
      }
  
-@@ -1665,6 +1748,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1668,6 +1751,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
      @Override
      public void setGameMode(GameMode mode) {
          Preconditions.checkArgument(mode != null, "GameMode cannot be null");
@@ -4449,7 +4458,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
          if (this.getHandle().connection == null) return;
  
          this.getHandle().setGameMode(GameType.byId(mode.getValue()), org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.PLUGIN, null); // Paper - Expand PlayerGameModeChangeEvent
-@@ -1823,7 +1907,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1826,7 +1910,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
          this.getHandle().connection.send(packet);
      }
  
@@ -4458,7 +4467,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
          return (plugin == null) ? null : CraftPlayer.pluginWeakReferences.computeIfAbsent(plugin, WeakReference::new);
      }
  
-@@ -1859,16 +1943,30 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1862,16 +1946,30 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
      }
  
      private boolean addInvertedVisibility(@Nullable Plugin plugin, org.bukkit.entity.Entity entity) {
@@ -4497,7 +4506,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
  
          return true;
      }
-@@ -1884,8 +1982,8 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1887,8 +1985,8 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
      private void unregisterEntity(Entity other) {
          // Paper end
          ChunkMap tracker = ((ServerLevel) this.getHandle().level()).getChunkSource().chunkMap;
@@ -4508,7 +4517,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
              entry.removePlayer(this.getHandle());
          }
  
-@@ -1941,16 +2039,24 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1944,16 +2042,24 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
      }
  
      private boolean removeInvertedVisibility(@Nullable Plugin plugin, org.bukkit.entity.Entity entity) {
@@ -4540,7 +4549,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
          return true;
      }
  
-@@ -1973,8 +2079,8 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -1976,8 +2082,8 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
              if (original != null) otherPlayer.setUUID(original); // Paper - uuid override
          }
  
@@ -4551,7 +4560,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
              entry.updatePlayer(this.getHandle());
          }
  
-@@ -2057,6 +2163,13 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -2060,6 +2166,13 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
          this.invertedVisibilityEntities.remove(entity.getUUID());
      }
  
@@ -4565,7 +4574,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
      @Override
      public boolean canSee(Player player) {
          return this.canSee((org.bukkit.entity.Entity) player);
-@@ -2412,6 +2525,12 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -2415,6 +2528,12 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
      public void disconnect() {
          this.conversationTracker.abandonAllConversations();
          this.perm.clearPermissions();
@@ -4578,7 +4587,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
      }
  
      @Override
-@@ -2532,6 +2651,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -2535,6 +2654,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
          if (!(scoreboard instanceof CraftScoreboard craftScoreboard)) {
              throw new IllegalArgumentException("Cannot set player scoreboard to an unregistered Scoreboard");
          }
@@ -4586,7 +4595,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
  
          this.server.getScoreboardManager().setPlayerBoard(this, craftScoreboard);
      }
-@@ -3041,7 +3161,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -3044,7 +3164,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
          @Override
          public void respawn() {
              if (CraftPlayer.this.getHealth() <= 0 && CraftPlayer.this.isOnline()) {
@@ -4595,7 +4604,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
              }
          }
  
-@@ -3299,6 +3419,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -3310,6 +3430,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      public org.bukkit.entity.Entity releaseLeftShoulderEntity() {
@@ -4603,7 +4612,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
          if (!getHandle().getShoulderEntityLeft().isEmpty()) {
              Entity entity = getHandle().releaseLeftShoulderEntity();
              if (entity != null) {
-@@ -3311,6 +3432,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -3322,6 +3443,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      public org.bukkit.entity.Entity releaseRightShoulderEntity() {
@@ -4611,7 +4620,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
          if (!getHandle().getShoulderEntityRight().isEmpty()) {
              Entity entity = getHandle().releaseRightShoulderEntity();
              if (entity != null) {
-@@ -3323,13 +3445,23 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -3334,13 +3456,23 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      public org.bukkit.entity.Entity getShoulderEntityLeft() {
@@ -4636,7 +4645,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
              }
          }
  
-@@ -3338,7 +3470,9 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -3349,7 +3481,9 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      public void setShoulderEntityLeft(org.bukkit.entity.Entity entity) {
@@ -4646,7 +4655,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
              Preconditions.checkArgument(((CraftEntity) entity).getHandle().getType().canSerialize(), "Cannot set entity of type %s as a shoulder entity", entity.getType().getKey());
          }
          this.getHandle().setShoulderEntityLeft(entity == null ? new CompoundTag() : ((CraftEntity) entity).save());
-@@ -3349,13 +3483,23 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -3360,13 +3494,23 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      public org.bukkit.entity.Entity getShoulderEntityRight() {
@@ -4671,7 +4680,7 @@ index 3af0822a8e3ae0859868f780fe621071dd757046..616d69cce2c2d8d70384ef5c243eb2fc
              }
          }
  
-@@ -3364,7 +3508,9 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+@@ -3375,7 +3519,9 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
  
      @Override
      public void setShoulderEntityRight(org.bukkit.entity.Entity entity) {
