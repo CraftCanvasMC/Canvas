@@ -12,6 +12,9 @@ import org.jetbrains.annotations.ApiStatus;
  * Called when an entity is about to portal from one dimension to another.
  * <br>
  * This <b>*can*</b> be a player!
+ *
+ * @apiNote Modification of the "to" world is not allowed as of 26.4.1+ due to a multitude of risks. To modify the
+ *          location, cancel the event and teleport the entity via their scheduler to the desired location.
  */
 public class EntityPortalAsyncEvent extends EntityEvent implements Cancellable {
 
@@ -19,7 +22,7 @@ public class EntityPortalAsyncEvent extends EntityEvent implements Cancellable {
 
     private final World from;
     private final PortalType type;
-    private World to;
+    private final World to;
     private boolean cancelled;
 
     @ApiStatus.Internal
@@ -50,16 +53,6 @@ public class EntityPortalAsyncEvent extends EntityEvent implements Cancellable {
      */
     public World getTo() {
         return this.to;
-    }
-
-    /**
-     * Sets the location that this entity will move to
-     *
-     * @param to
-     *     the location that this entity will move to
-     */
-    public void setTo(World to) {
-        this.to = to;
     }
 
     /**

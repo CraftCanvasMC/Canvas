@@ -9590,10 +9590,10 @@ index 0000000000000000000000000000000000000000..13f98a99f738fdb02e9aa496b7c911fd
 +}
 diff --git a/io/papermc/paper/threadedregions/ThreadedRegionizer.java b/io/papermc/paper/threadedregions/ThreadedRegionizer.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..08195949008ca315be761a4e84ba75a8afdb8090
+index 0000000000000000000000000000000000000000..893f6b7b62fdcfde2215692ac007e17d3ffe6dcf
 --- /dev/null
 +++ b/io/papermc/paper/threadedregions/ThreadedRegionizer.java
-@@ -0,0 +1,1508 @@
+@@ -0,0 +1,1562 @@
 +package io.papermc.paper.threadedregions;
 +
 +import ca.spottedleaf.concurrentutil.map.SWMRLong2ObjectHashTable;
@@ -9620,8 +9620,10 @@ index 0000000000000000000000000000000000000000..08195949008ca315be761a4e84ba75a8
 +import java.util.function.Consumer;
 +import net.minecraft.core.BlockPos;
 +import net.minecraft.server.level.ServerLevel;
++import net.minecraft.util.Mth;
 +import net.minecraft.world.entity.Entity;
 +import net.minecraft.world.level.ChunkPos;
++import net.minecraft.world.phys.Vec3;
 +import org.bukkit.World;
 +import org.jspecify.annotations.NonNull;
 +import org.slf4j.Logger;
@@ -10357,6 +10359,58 @@ index 0000000000000000000000000000000000000000..08195949008ca315be761a4e84ba75a8
 +        @Override
 +        public long getId() {
 +            return id;
++        }
++
++        @NonNull
++        public Vec3 clampToRegion(final Vec3 pos) {
++
++            // we read sectionByKey without the lock, which is only
++            // safe on the thread owning the region at the time
++
++            // this calls checkOwnedAccess already
++            if (this.isOwned(pos.x, pos.z)) {
++                // already owned by this region, no work to do
++                return pos;
++            }
++
++            final double sectionSize = 1 << (this.regioniser.sectionChunkShift + 4); // in blocks
++            double bestDistSq = Double.MAX_VALUE;
++            double bestX = pos.x;
++            double bestZ = pos.z;
++
++            for (final ThreadedRegionSection<R, S> section : this.sectionByKey.values()) {
++                final double minX = section.sectionX * sectionSize;
++                final double minZ = section.sectionZ * sectionSize;
++
++                // the point inside this section that is closest to pos
++                final double x = Math.clamp(pos.x, minX, Math.nextDown(minX + sectionSize));
++                final double z = Math.clamp(pos.z, minZ, Math.nextDown(minZ + sectionSize));
++                final double distSq = (x - pos.x) * (x - pos.x) + (z - pos.z) * (z - pos.z);
++
++                if (distSq < bestDistSq) {
++                    bestDistSq = distSq;
++                    bestX = x;
++                    bestZ = z;
++                }
++            }
++
++            if (bestDistSq == Double.MAX_VALUE) {
++                throw new IllegalStateException("Region " + this.id + " owns no sections");
++            }
++
++            return new Vec3(bestX, pos.y, bestZ);
++        }
++
++        public boolean isOwned(final double blockX, final double blockZ) {
++            final int blockShift = this.regioniser.sectionChunkShift + 4; // block -> section
++            this.checkOwnedAccess();
++            return this.sectionByKey.containsKey(CoordinateUtils.getChunkKey(Mth.floor(blockX) >> blockShift, Mth.floor(blockZ) >> blockShift));
++        }
++
++        private void checkOwnedAccess() {
++            if (TickRegionScheduler.getCurrentRegion() != this) {
++                throw new IllegalStateException("Cannot check ownership of region " + this.id + " from a thread that does not own it");
++            }
 +        }
 +    // Canvas end - region threading
 +
@@ -27515,7 +27569,7 @@ index f1c57bc4310784999784d77678ea88912d6e41db..88b1130f5fdd78c53978e497922b3d69
                  && position.closerThan(input.position(), radius)
                  && (
 diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
-index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec1308f1aec63 100644
+index 5f494954c9b413d433097611a7bb42db22f27408..17f2916e60c673e96e234302fbda857e9c56f8c9 100644
 --- a/net/minecraft/world/entity/Entity.java
 +++ b/net/minecraft/world/entity/Entity.java
 @@ -172,7 +172,7 @@ public abstract class Entity
@@ -27905,7 +27959,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
          // Paper end - Forward CraftEntity in teleport command
          try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(this.problemPath(), LOGGER)) {
              TagValueOutput entityData = TagValueOutput.createWithContext(reporter, oldEntity.registryAccess());
-@@ -4169,7 +4310,1430 @@ public abstract class Entity
+@@ -4169,7 +4310,1417 @@ public abstract class Entity
          this.portalProcess = oldEntity.portalProcess;
      }
  
@@ -28348,7 +28402,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
 +        );
 +    }
 +
-+    private void canvas$ensureCanTeleportAsync(
++    protected void canvas$ensureCanTeleportAsync(
 +        final ServerLevel destination, final Vec3 pos, final long teleportFlags
 +    ) throws TeleportValidationException {
 +        ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this, "Cannot teleport entity async");
@@ -28538,17 +28592,6 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
 +
 +                return AsyncTeleportResult.EVENT_CANCELLATION;
 +            }
-+
-+            // set the new teleport location
-+            final org.bukkit.Location resultLocation = teleportAsyncEvent.getTo();
-+
-+            pos = new Vec3(teleportAsyncEvent.getTo().x(), teleportAsyncEvent.getTo().y(), teleportAsyncEvent.getTo().z());
-+            destination = resultLocation.getWorld() == null ? destination : ((org.bukkit.craftbukkit.CraftWorld) resultLocation.getWorld()).getHandle();
-+            yaw = resultLocation.getYaw();
-+            pitch = resultLocation.getPitch();
-+
-+            // recheck same region after events are called, position might be changed
-+            isSameRegion = isIsSameRegion(destination, pos, teleportFlags);
 +
 +            // if plugin did something funky, kill
 +            canvas$ensureCanTeleportAsync(destination, pos, teleportFlags);
@@ -29093,8 +29136,6 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
 +                return false;
 +            }
 +
-+            destination = ((org.bukkit.craftbukkit.CraftWorld) portalAsyncEvent.getTo()).getHandle();
-+
 +            // if a plugin did a stupid, kill
 +            canvas$ensureCanPortalAsync(destination, takePassengers);
 +        }
@@ -29336,7 +29377,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
          // Paper start - Fix item duplication and teleport issues
          if ((!this.isAlive() || !this.valid) && (transition.newLevel() != this.level)) {
              LOGGER.warn("Illegal Entity Teleport {} to {}:{}", this, transition.newLevel(), transition.position(), new Throwable());
-@@ -4388,6 +5952,12 @@ public abstract class Entity
+@@ -4388,6 +5939,12 @@ public abstract class Entity
          }
      }
  
@@ -29349,7 +29390,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
      protected void removeAfterChangingDimensions() {
          this.setRemoved(Entity.RemovalReason.CHANGED_DIMENSION, null); // CraftBukkit - add Bukkit remove cause
          if (this instanceof Leashable leashable && leashable.isLeashed()) { // Paper - only call if it is leashed
-@@ -4736,6 +6306,12 @@ public abstract class Entity
+@@ -4736,6 +6293,12 @@ public abstract class Entity
      }
  
      public void startSeenByPlayer(final ServerPlayer player) {
@@ -29362,7 +29403,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
      }
  
      public void stopSeenByPlayer(final ServerPlayer player) {
-@@ -4745,6 +6321,12 @@ public abstract class Entity
+@@ -4745,6 +6308,12 @@ public abstract class Entity
              new io.papermc.paper.event.player.PlayerUntrackEntityEvent(player.getBukkitEntity(), this.getBukkitEntity()).callEvent();
          }
          // Paper end - entity tracking events
@@ -29375,7 +29416,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
      }
  
      public float rotate(final Rotation rotation) {
-@@ -5169,7 +6751,10 @@ public abstract class Entity
+@@ -5169,7 +6738,10 @@ public abstract class Entity
              return;
          }
          // Paper end - Block invalid positions and bounding box
@@ -29387,7 +29428,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
              this.position = new Vec3(x, y, z);
              int fx = Mth.floor(x);
              int fy = Mth.floor(y);
-@@ -5200,7 +6785,7 @@ public abstract class Entity
+@@ -5200,7 +6772,7 @@ public abstract class Entity
          }
          // Paper start - Block invalid positions and bounding box; don't allow desync of pos and AABB
          // hanging has its own special logic
@@ -29396,7 +29437,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
              this.setBoundingBox(this.makeBoundingBox());
          }
          // Paper end - Block invalid positions and bounding box
-@@ -5275,6 +6860,7 @@ public abstract class Entity
+@@ -5275,6 +6847,7 @@ public abstract class Entity
              DevUtil.logAndPauseIfInIde("Invalid entity rotation: " + yRot + ", discarding.");
          } else {
              this.yRot = yRot;
@@ -29404,7 +29445,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
          }
      }
  
-@@ -5287,6 +6873,7 @@ public abstract class Entity
+@@ -5287,6 +6860,7 @@ public abstract class Entity
              DevUtil.logAndPauseIfInIde("Invalid entity rotation: " + xRot + ", discarding.");
          } else {
              this.xRot = Math.clamp(xRot % 360.0F, -90.0F, 90.0F);
@@ -29412,7 +29453,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
          }
      }
  
-@@ -5319,6 +6906,12 @@ public abstract class Entity
+@@ -5319,6 +6893,12 @@ public abstract class Entity
          return this.removalReason != null;
      }
  
@@ -29425,7 +29466,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
      public Entity.@Nullable RemovalReason getRemovalReason() {
          return this.removalReason;
      }
-@@ -5333,6 +6926,7 @@ public abstract class Entity
+@@ -5333,6 +6913,7 @@ public abstract class Entity
          // Paper end - rewrite chunk system
          org.bukkit.craftbukkit.event.CraftEventFactory.callEntityRemoveEvent(this, cause); // CraftBukkit
          final boolean alreadyRemoved = this.removalReason != null; // Paper - Folia schedulers
@@ -29433,7 +29474,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
          if (this.removalReason == null) {
              this.removalReason = reason;
              this.removeEventCause = cause; // Paper
-@@ -5361,6 +6955,10 @@ public abstract class Entity
+@@ -5361,6 +6942,10 @@ public abstract class Entity
          // Paper end
      }
  
@@ -29444,7 +29485,7 @@ index 5f494954c9b413d433097611a7bb42db22f27408..21cc60a438578a3e574172a92ceec130
      // Paper start - Folia schedulers
      /**
       * Invoked only when the entity is truly removed from the server, never to be added to any world.
-@@ -5372,7 +6970,7 @@ public abstract class Entity
+@@ -5372,7 +6957,7 @@ public abstract class Entity
      // Paper end - Folia schedulers
      // Paper start - optimise Folia entity scheduler
      public final void registerScheduler() {
@@ -29586,7 +29627,7 @@ index b24e9519e7f6a59ec00d091ad3022a711cba0dd2..17bbcaa7afee961b39ecb1a8a833293f
                      }
                  }
 diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
-index ebc68faa8a842ba3e709fa9a55f187335af06d2a..b68b9b24ff5cac89a79fd6ff925b37082f8c7cb1 100644
+index ebc68faa8a842ba3e709fa9a55f187335af06d2a..59434a4425cb03f311c9bdd2b258a517feea4d7c 100644
 --- a/net/minecraft/world/entity/LivingEntity.java
 +++ b/net/minecraft/world/entity/LivingEntity.java
 @@ -275,7 +275,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
@@ -29781,68 +29822,172 @@ index ebc68faa8a842ba3e709fa9a55f187335af06d2a..b68b9b24ff5cac89a79fd6ff925b3708
          }
      }
  
-@@ -4533,10 +4580,13 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
-         WorldBorder worldBorder = level.getWorldBorder();
-         Vec3 clamped = worldBorder.clampVec3ToBound(xx, y, zz);
-         BlockPos.MutableBlockPos pos = BlockPos.containing(clamped).mutable();
--        if (level.hasChunkAt(pos)) {
-+        // Folia & Canvas start - region threading
+@@ -4504,6 +4551,140 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+         return this.fallFlyTicks;
+     }
+ 
++    // Canvas start - region threading
++    @FunctionalInterface
++    public interface RandomTeleportPositionGenerator {
++        Vec3 generate(final net.minecraft.util.RandomSource random, final double origX, final double origY, final double origZ);
++    }
++
++    public boolean randomTeleportAsync(
++        @Nullable
++        final Vec3 origin,
++        final boolean showParticles,
++        final Predicate<BlockState> invalidPosition,
++        final RandomTeleportPositionGenerator positionGenerator,
++        final int attempts,
++        // TODO - PR to Paper new teleport causes for missing teleport causes(e.g. cat, enderman, etc)
++        final org.bukkit.event.player.PlayerTeleportEvent.TeleportCause reason
++    ) {
++        ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this, "Cannot randomly teleport entity async");
++        com.google.common.base.Preconditions.checkArgument(attempts > 0, "Attempts must be greater than 0");
++
++        final ServerLevel level = (ServerLevel) this.level();
++        final io.papermc.paper.threadedregions.RegionizedWorldData worldData = level.getCurrentWorldData();
++        final net.minecraft.util.RandomSource rng = worldData.simpleUnsafeLocalRandom;
++        final Vec3 from = origin == null
++            ? Vec3.atLowerCornerOf(this.blockPosition())
++            : origin;
++        final var region = worldData.regionData.region;
++
++        RandomTeleportPositionGenerator generator = positionGenerator;
++        if (io.canvasmc.canvas.event.EntityRandomTeleportAsyncEvent.getHandlerList().getRegisteredListeners().length > 0) {
++            final io.canvasmc.canvas.event.EntityRandomTeleportAsyncEvent event = new io.canvasmc.canvas.event.EntityRandomTeleportAsyncEvent(
++                this.getBukkitEntity(),
++                new org.bukkit.Location(level.getWorld(), from.x, from.y, from.z),
++                reason
++            );
++            if (!event.callEvent()) {
++                // cancelled the random teleport event
++                return false;
++            }
++
++            final io.canvasmc.canvas.event.EntityRandomTeleportAsyncEvent.PositionGenerator apiGenerator = event.getGenerator();
++            if (apiGenerator != null) {
++                final java.util.Random apiRandom = new org.bukkit.craftbukkit.util.RandomSourceWrapper.RandomWrapper(rng);
++                generator = (ignored, x, y, z) -> {
++                    final org.bukkit.util.Vector generated = apiGenerator.generate(apiRandom, x, y, z);
++                    return new Vec3(generated.getX(), generated.getY(), generated.getZ());
++                };
++            }
++        }
++
++        final WorldBorder worldBorder = level.getWorldBorder();
++        for (int i = 0; i < attempts; ++i) {
++            final Vec3 generated = generator.generate(rng, from.x, from.y, from.z);
++            final Vec3 inBorder = worldBorder.clampVec3ToBound(generated.x, generated.y, generated.z);
++            final Vec3 candidate = region.clampToRegion(inBorder);
++            if (candidate.y < level.getMinY() || candidate.y > level.getMaxY()) {
++                // dont even try, this is out of bounds
++                continue;
++            }
++
++            if (this.tryRandomTeleportTo(level, candidate, showParticles, invalidPosition, reason)) {
++                return true;
++            }
++        }
++
++        return false;
++    }
++
++    private boolean tryRandomTeleportTo(
++        final ServerLevel level,
++        final Vec3 candidate,
++        final boolean showParticles,
++        final Predicate<BlockState> invalidPosition,
++        final org.bukkit.event.player.PlayerTeleportEvent.TeleportCause reason
++    ) {
++        final BlockPos.MutableBlockPos pos = BlockPos.containing(candidate).mutable();
 +        final net.minecraft.world.level.chunk.LevelChunk chunk = level.getChunkIfLoaded(pos);
-+        if (chunk != null && ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, chunk.getPos())) {
-+        // Folia & Canvas end - region threading
-             while (pos.getY() > level.getMinY()) {
-                 pos.move(Direction.DOWN);
--                BlockState state = level.getBlockState(pos);
-+                BlockState state = chunk.getBlockState(pos); // Canvas - region threading - reduce chunk lookup calls
-                 if (state.is(BlockTags.ENTITIES_CAN_TELEPORT_TO)) {
-                     return this.checkPositionAndTeleport(clamped.x, y, clamped.z, showParticles, isInvalidPosition, state, level, cause); // Paper - teleport cause API
-                 }
-@@ -4563,30 +4613,26 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
++        if (chunk == null) {
++            return false;
++        }
++
++        // search down for a floor, same as randomTeleport
++        double y = candidate.y;
++        BlockState floor = null;
++        while (pos.getY() > level.getMinY()) {
++            pos.move(Direction.DOWN);
++            final BlockState state = chunk.getBlockState(pos);
++            if (state.is(BlockTags.ENTITIES_CAN_TELEPORT_TO)) {
++                floor = state;
++                break;
++            }
++            y--;
++        }
++
++        if (floor == null || invalidPosition.test(floor)) {
++            return false;
++        }
++
++        final double x = candidate.x;
++        final double z = candidate.z;
++        final Vec3 destination = new Vec3(x, y, z);
++        final AABB aabb = this.makeBoundingBox(destination);
++        if (
++            !this.isIsSameRegion(level, destination, TELEPORT_FLAG_LOAD_CHUNK)
++            || !level.noCollision(x, z, aabb)
++            || level.containsAnyLiquid(aabb)
++            || level.findBlocksIn(aabb).filterState(invalidPosition).anyMatched()
++            || !this.canRandomlyTeleportTo(x, y, z)
++        ) {
++            return false;
++        }
++
++        if (!this.teleportAsync(
++            level,
++            destination,
++            this.getYRot(),
++            this.getXRot(),
++            this.getDeltaMovement(),
++            reason,
++            TELEPORT_FLAG_LOAD_CHUNK | TELEPORT_FLAG_UNMOUNT,
++            null
++        )) {
++            return false;
++        }
++        ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this, "Entity cannot randomly teleport out of region");
++
++        // note: no need to stop the pathfinder again here, teleportAsync does this
++        if (showParticles) {
++            level.broadcastEntityEvent(this, EntityEvent.TELEPORT);
++        }
++
++        return true;
++    }
++
++    // Canvas end - region threading
+     public boolean randomTeleport(final double xx, final double yy, final double zz, final boolean showParticles, final TagKey<Block> avoidanceTag) {
+         // Paper start - teleport cause API
+         return this.randomTeleport(xx, yy, zz, showParticles, avoidanceTag, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.UNKNOWN).isSuccess();
+@@ -4527,6 +4708,11 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+         return this.randomTeleport(xx, yy, zz, showParticles, isInvalidPosition, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.UNKNOWN).isSuccess();
+     }
+     public RandomTeleportResult randomTeleport(final double xx, final double yy, final double zz, final boolean showParticles, final Predicate<BlockState> isInvalidPosition, final org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause) {
++        // Canvas start - region threading
++        if (true) {
++            throw new UnsupportedOperationException("Use randomTeleportAsync in region threading");
++        }
++        // Canvas end - region threading
+         // Paper end - teleport cause API
+         double y = yy;
+         Level level = this.level();
+@@ -4558,6 +4744,11 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+         final Level level
+         , final org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause // Paper - teleport cause API
+     ) {
++        // Canvas start - region threading
++        if (true) {
++            throw new UnsupportedOperationException("Use randomTeleportAsync in region threading");
++        }
++        // Canvas end - region threading
+         if (isInvalidPosition.test(state)) {
+             return RandomTeleportResult.FAILURE; // Paper - teleport event
          }
- 
-         AABB aabb = this.makeBoundingBox(new Vec3(x, y, z));
--        if (level.noCollision(x, z, aabb) && !level.containsAnyLiquid(aabb)) {
-+        if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, aabb) && level.noCollision(x, z, aabb) && !level.containsAnyLiquid(aabb)) { // Canvas - region threading
-             boolean hasInvalidPosition = level.findBlocksIn(aabb).filterState(isInvalidPosition).anyMatched();
-             if (hasInvalidPosition) {
-                 return RandomTeleportResult.FAILURE; // Paper - teleport event
-             }
- 
--            if (this.canRandomlyTeleportTo(x, y, z)) {
--                // Paper start - teleport event
--                if (this instanceof net.minecraft.server.level.ServerPlayer player) {
--                    // player teleport event is called in the underlining code
--                    if (!player.connection.teleport(x, y, z, this.getYRot(), this.getXRot(), cause)) {
--                        return net.minecraft.world.entity.LivingEntity.RandomTeleportResult.EVENT_CANCELLED;
--                    }
--                } else {
--                    org.bukkit.event.entity.EntityTeleportEvent teleport = new org.bukkit.event.entity.EntityTeleportEvent(this.getBukkitEntity(), org.bukkit.craftbukkit.util.CraftLocation.toBukkit(this.oldPosition(), this.level()), new org.bukkit.Location(this.level().getWorld(), x, y, z));
--                    this.level().getCraftServer().getPluginManager().callEvent(teleport);
--                    if (!teleport.isCancelled() && teleport.getTo() != null) { // Paper
--                        org.bukkit.Location to = teleport.getTo();
--                        this.teleportTo(to.getX(), to.getY(), to.getZ());
--                    } else {
--                        return net.minecraft.world.entity.LivingEntity.RandomTeleportResult.EVENT_CANCELLED;
--                    }
-+            if (isIsSameRegion((ServerLevel) level, new Vec3(x, y, z), TELEPORT_FLAG_LOAD_CHUNK) && this.canRandomlyTeleportTo(x, y, z)) { // Canvas - region threading
-+                // Canvas start - region threading
-+                // note: we cannot run events here, since plugins could move the entity out of region
-+                //       which is something we cannot do at this stage of the tick. it's better to prevent
-+                //       the event wholesale tbh
-+                //       see: https://github.com/CraftCanvasMC/Canvas/pull/337#issuecomment-5824220863
-+                final AsyncTeleportResult teleportResult = this.teleportAsync$internal(
-+                    (ServerLevel) this.level(), new Vec3(x, y, z), this.getYRot(), this.getXRot(), this.getDeltaMovement(), cause, Entity.TELEPORT_FLAG_LOAD_CHUNK | Entity.TELEPORT_FLAG_UNMOUNT, null, false
-+                );
-+                ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this, "Entity cannot randomly teleport out of region");
-+                if (!teleportResult.isSuccess()) {
-+                    return teleportResult == Entity.AsyncTeleportResult.EVENT_CANCELLATION ? RandomTeleportResult.EVENT_CANCELLED : RandomTeleportResult.FAILURE;
-                 }
--                // Paper end - teleport event
-+                // Canvas end - region threading
-                 if (showParticles) {
-                     level.broadcastEntityEvent(this, EntityEvent.TELEPORT);
-                 }
-@@ -4668,6 +4714,11 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+@@ -4668,6 +4859,11 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
      }
  
      public boolean startSleeping(final BlockPos bedPosition) {
@@ -29854,7 +29999,7 @@ index ebc68faa8a842ba3e709fa9a55f187335af06d2a..b68b9b24ff5cac89a79fd6ff925b3708
          BlockState blockState = this.level().getBlockState(bedPosition);
          if (blockState.getBlock() instanceof AbstractBedBlock bedBlock) {
              OptionalDouble sleepHeight = bedBlock.getSleepHeight(blockState, this.level(), bedPosition);
-@@ -4736,6 +4787,11 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+@@ -4736,6 +4932,11 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
                  this.setXRot(0.0F);
              }
          });
@@ -30775,6 +30920,46 @@ index 54d6877278d5b51483a6b0893b43f341f8e4c753..7dcd074cc474bac4f74caf919c8a494a
          }
  
          @Override
+diff --git a/net/minecraft/world/entity/animal/feline/Cat.java b/net/minecraft/world/entity/animal/feline/Cat.java
+index 5a5fd7eeec6a7806aa88a3da0b5ba52bee93f4c3..05df8f9178aefdee0d00942c61d2c94d2f69a5a7 100644
+--- a/net/minecraft/world/entity/animal/feline/Cat.java
++++ b/net/minecraft/world/entity/animal/feline/Cat.java
+@@ -617,17 +617,26 @@ public class Cat extends TamableAnimal {
+         }
+ 
+         private void giveMorningGift() {
+-            RandomSource random = this.cat.getRandom();
++            // Canvas start - region threading
+             BlockPos.MutableBlockPos catPos = new BlockPos.MutableBlockPos();
++            if (this.cat.isLeashed() && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.cat.getLeashHolder())) {
++                // cannot random teleport to a position off region
++                return;
++            }
+             catPos.set(this.cat.isLeashed() ? this.cat.getLeashHolder().blockPosition() : this.cat.blockPosition());
+-            this.cat
+-                .randomTeleport(
+-                    catPos.getX() + random.nextInt(11) - 5,
+-                    catPos.getY() + random.nextInt(5) - 2,
+-                    catPos.getZ() + random.nextInt(11) - 5,
+-                    false,
+-                    BlockTags.CAT_DOES_NOT_TELEPORT_TO
+-                );
++            this.cat.randomTeleportAsync(
++                net.minecraft.world.phys.Vec3.atLowerCornerOf(catPos),
++                false,
++                state -> state.is(BlockTags.CAT_DOES_NOT_TELEPORT_TO),
++                (random, x, y, z) -> new net.minecraft.world.phys.Vec3(
++                    x + random.nextInt(11) - 5,
++                    y + random.nextInt(5) - 2,
++                    z + random.nextInt(11) - 5
++                ),
++                1,
++                org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.UNKNOWN
++            );
++            // Canvas end - region threading
+             catPos.set(this.cat.blockPosition());
+             this.cat
+                 .dropFromGiftLootTable(
 diff --git a/net/minecraft/world/entity/animal/fox/Fox.java b/net/minecraft/world/entity/animal/fox/Fox.java
 index 5ec82a1f12d830097319bd8c52aa3604fc6d6646..e7817037688561c11aff00a4aab1f337d0c8a8b1 100644
 --- a/net/minecraft/world/entity/animal/fox/Fox.java
@@ -31159,6 +31344,80 @@ index 5660b4ff7bc7e7bf964b367e01e778e0d7be4d9a..20a70bfbe7ef3378b99955be29303dbe
      @Override
      public final boolean hurtServer(final ServerLevel level, final DamageSource source, final float damage) {
          return false;
+diff --git a/net/minecraft/world/entity/monster/Enderman.java b/net/minecraft/world/entity/monster/Enderman.java
+index 91f9694c0f99e9213b40b42c33e63754d5be9f6a..173e0d3113a35d09fe0b0925e769a00196152d10 100644
+--- a/net/minecraft/world/entity/monster/Enderman.java
++++ b/net/minecraft/world/entity/monster/Enderman.java
+@@ -280,33 +280,57 @@ public class Enderman extends Monster implements NeutralMob {
+ 
+     public boolean teleport() {
+         if (!this.level().isClientSide() && this.isAlive()) {
+-            double xx = this.getX() + (this.random.nextDouble() - 0.5) * 64.0;
+-            double yy = this.getY() + (this.random.nextInt(64) - 32);
+-            double zz = this.getZ() + (this.random.nextDouble() - 0.5) * 64.0;
+-            return this.teleport(xx, yy, zz);
++            // Canvas start - region threading
++            return this.teleportWith((random, x, y, z) -> new Vec3(
++                x + (random.nextDouble() - 0.5) * 64.0,
++                y + (random.nextInt(64) - 32),
++                z + (random.nextDouble() - 0.5) * 64.0
++            ));
++            // Canvas end - region threading
+         } else {
+             return false;
+         }
+     }
+ 
+     public boolean teleportTowards(final Entity entity) {
+-        Vec3 dir = new Vec3(this.getX() - entity.getX(), this.getY(0.5) - entity.getEyeY(), this.getZ() - entity.getZ());
+-        dir = dir.normalize();
+-        double d = 16.0;
+-        double xx = this.getX() + (this.random.nextDouble() - 0.5) * 8.0 - dir.x * 16.0;
+-        double yy = this.getY() + (this.random.nextInt(16) - 8) - dir.y * 16.0;
+-        double zz = this.getZ() + (this.random.nextDouble() - 0.5) * 8.0 - dir.z * 16.0;
+-        return this.teleport(xx, yy, zz);
++        // Canvas start - region threading
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(entity)) {
++            return false;
++        }
++
++        // entity is in region, we can teleport to them now
++        final Vec3 dir = new Vec3(this.getX() - entity.getX(), this.getY(0.5) - entity.getEyeY(), this.getZ() - entity.getZ()).normalize();
++        return this.teleportWith((random, x, y, z) -> new Vec3(
++            x + (random.nextDouble() - 0.5) * 8.0 - dir.x * 16.0,
++            y + (random.nextInt(16) - 8) - dir.y * 16.0,
++            z + (random.nextDouble() - 0.5) * 8.0 - dir.z * 16.0
++        ));
++        // Canvas end - region threading
+     }
+ 
+     @VisibleForTesting
+     public boolean teleport(final double x, final double y, final double z) {
++    // Canvas start - region threading
++        throw new UnsupportedOperationException("Unsupported in region threading");
++    }
++
++    private boolean teleportWith(final LivingEntity.RandomTeleportPositionGenerator generator) {
++    // Canvas end - region threading
+         if (this.isPassenger()) {
+             return false;
+         }
+ 
+         Vec3 oldPos = this.position();
+-        boolean result = this.randomTeleport(x, y, z, true, BlockTags.ENDERMAN_DOES_NOT_TELEPORT_TO);
++        // Canvas start - region threading
++        boolean result = this.randomTeleportAsync(
++            oldPos,
++            true,
++            state -> state.is(BlockTags.ENDERMAN_DOES_NOT_TELEPORT_TO),
++            generator,
++            1,
++            org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.UNKNOWN
++        );
++        // Canvas end - region threading
+         if (result) {
+             Level level = this.level();
+             level.gameEvent(GameEvent.TELEPORT, oldPos, GameEvent.Context.of(this));
 diff --git a/net/minecraft/world/entity/monster/Vex.java b/net/minecraft/world/entity/monster/Vex.java
 index 7f47299f6c55aabcd095022fa8538809abeaa023..3899a9763ee56c58305c3231aee4be79ab907f94 100644
 --- a/net/minecraft/world/entity/monster/Vex.java
@@ -32299,6 +32558,61 @@ index 75d7e50f7724a3bb42932f7b643a2778757ac600..f7b841116f3ec7bee94ec3bcd0381c43
                  ? this
                  : new LodestoneTracker(Optional.empty(), true);
          } else {
+diff --git a/net/minecraft/world/item/consume_effects/TeleportRandomlyConsumeEffect.java b/net/minecraft/world/item/consume_effects/TeleportRandomlyConsumeEffect.java
+index 1f42a7cf7c9c5e7ce1b7eba3b065bf2bd9272e90..34fa2690ef80a62689f9ae24c12bb54969e35043 100644
+--- a/net/minecraft/world/item/consume_effects/TeleportRandomlyConsumeEffect.java
++++ b/net/minecraft/world/item/consume_effects/TeleportRandomlyConsumeEffect.java
+@@ -50,26 +50,32 @@ public record TeleportRandomlyConsumeEffect(float diameter, boolean directionalP
+ 
+     @Override
+     public boolean apply(final Level level, final ItemStack stack, final LivingEntity user) {
+-        for (int attempt = 0; attempt < 16; attempt++) {
+-            double xx = user.getX() + (user.getRandom().nextDouble() - 0.5) * this.diameter;
+-            double yy = Math.clamp(
+-                user.getY() + (user.getRandom().nextDouble() - 0.5) * this.diameter,
+-                level.getMinY(),
+-                level.getMinY() + ((ServerLevel)level).getLogicalHeight() - 1
+-            );
+-            double zz = user.getZ() + (user.getRandom().nextDouble() - 0.5) * this.diameter;
+-            if (user.isPassenger()) {
+-                user.stopRiding();
+-            }
++        // Canvas start - region threading
++        if (user.isPassenger()) {
++            user.stopRiding();
++        }
++
++        final Vec3 oldPos = user.position();
++        final double diameter = this.diameter;
++        final double maxY = level.getMinY() + ((ServerLevel)level).getLogicalHeight() - 1;
++        {
++            if (user.randomTeleportAsync(
++                oldPos,
++                true,
++                state -> state.is(BlockTags.CONSUMABLE_DOES_NOT_TELEPORT_TO),
++                (random, x, y, z) -> new Vec3(
++                    x + (random.nextDouble() - 0.5) * diameter,
+ 
+-            Vec3 oldPos = user.position();
+-            // CraftBukkit start - handle canceled status of teleport event
+-            LivingEntity.RandomTeleportResult result = user.randomTeleport(xx, yy, zz, true, BlockTags.CONSUMABLE_DOES_NOT_TELEPORT_TO, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.CONSUMABLE_EFFECT);
++                    // we manually clamp this since we use the logical height minus 1 for
++                    // the clamp instead of the max unmodified height
+ 
+-            // teleport event was canceled, no more tries
+-            if (result == LivingEntity.RandomTeleportResult.EVENT_CANCELLED) break;
+-            if (result == LivingEntity.RandomTeleportResult.SUCCESS) {
+-                // CraftBukkit end
++                    Math.clamp(y + (random.nextDouble() - 0.5) * diameter, level.getMinY(), maxY),
++                    z + (random.nextDouble() - 0.5) * diameter
++                ),
++                16,
++                org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.CONSUMABLE_EFFECT
++            )) {
++        // Canvas end - region threading
+                 level.gameEvent(GameEvent.TELEPORT, oldPos, GameEvent.Context.of(user));
+                 if (!user.isSilent()) {
+                     SoundSource soundSource;
 diff --git a/net/minecraft/world/level/BaseCommandBlock.java b/net/minecraft/world/level/BaseCommandBlock.java
 index d80d63f0283f2da468a6d328755e9b2064713bb7..085501e0929a36a80a02c951ad89cbd13892943b 100644
 --- a/net/minecraft/world/level/BaseCommandBlock.java

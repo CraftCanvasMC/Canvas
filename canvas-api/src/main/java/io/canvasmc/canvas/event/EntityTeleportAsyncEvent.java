@@ -15,6 +15,9 @@ import org.jspecify.annotations.Nullable;
  * This may be as a result of natural causes (Enderman, Shulker), pathfinding (Wolf), or commands (/teleport).
  * <br>
  * This <b>*can*</b> be a player!
+ *
+ * @apiNote Modification of the "to" location is not allowed as of 26.4.1+ due to a multitude of risks. To modify the
+ *          destination location, cancel the event and teleport the entity via their scheduler to the desired location.
  */
 public class EntityTeleportAsyncEvent extends EntityEvent implements Cancellable {
 
@@ -22,7 +25,7 @@ public class EntityTeleportAsyncEvent extends EntityEvent implements Cancellable
 
     private final Location from;
     private final PlayerTeleportEvent.TeleportCause cause;
-    private Location to;
+    private final Location to;
     private boolean cancelled;
 
     @ApiStatus.Internal
@@ -46,29 +49,19 @@ public class EntityTeleportAsyncEvent extends EntityEvent implements Cancellable
     /**
      * Gets the location that this entity moved from
      *
-     * @return Location this entity moved from
+     * @return a copy of the location this entity moved from
      */
     public Location getFrom() {
-        return this.from;
+        return this.from.clone();
     }
 
     /**
      * Gets the location that this entity moved to
      *
-     * @return Location the entity moved to
+     * @return a copy of the location the entity moved to; changing it has no effect
      */
     public Location getTo() {
-        return this.to;
-    }
-
-    /**
-     * Sets the location that this entity moved to
-     *
-     * @param to
-     *     New Location this entity moved to
-     */
-    public void setTo(Location to) {
-        this.to = to.clone();
+        return this.to.clone();
     }
 
     /**
