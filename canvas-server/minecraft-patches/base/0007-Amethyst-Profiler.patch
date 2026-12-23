@@ -133,7 +133,7 @@ index 0000000000000000000000000000000000000000..45a419d159b4ab77515c0827ee9d39fa
 +}
 diff --git a/io/canvasmc/canvas/profiler/CanvasPlatform.java b/io/canvasmc/canvas/profiler/CanvasPlatform.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..7104fde0fbff4eb87da95db2dc407106d0c24274
+index 0000000000000000000000000000000000000000..f77f26b16d4251e965d21f0a0b6bd174fc46796d
 --- /dev/null
 +++ b/io/canvasmc/canvas/profiler/CanvasPlatform.java
 @@ -0,0 +1,111 @@
@@ -192,8 +192,8 @@ index 0000000000000000000000000000000000000000..7104fde0fbff4eb87da95db2dc407106
 +
 +    @Override
 +    public SourceResolver sources() {
-+        // TODO - make proper source resolver
-+        return SourceResolver.INTERNALS_ONLY;
++        // only is called once a profiler starts, not recovery either, so this is fine
++        return CanvasSourceResolver.fill(MinecraftServer.getServer().server);
 +    }
 +
 +    @Override
@@ -246,6 +246,98 @@ index 0000000000000000000000000000000000000000..7104fde0fbff4eb87da95db2dc407106
 +    @Override
 +    public NetworkPlatform<?, ?> network() {
 +        return CanvasNetwork.INSTANCE;
++    }
++}
+diff --git a/io/canvasmc/canvas/profiler/CanvasSourceResolver.java b/io/canvasmc/canvas/profiler/CanvasSourceResolver.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..df2a6574bd5534289b17b013875d938bbbb07c2c
+--- /dev/null
++++ b/io/canvasmc/canvas/profiler/CanvasSourceResolver.java
+@@ -0,0 +1,86 @@
++package io.canvasmc.canvas.profiler;
++
++import io.canvasmc.amethyst.proto.Source;
++import io.canvasmc.amethyst.source.SourceInfo;
++import io.canvasmc.amethyst.source.SourceResolver;
++import io.papermc.paper.plugin.configuration.PluginMeta;
++import io.papermc.paper.plugin.entrypoint.classloader.group.PaperPluginClassLoaderStorage;
++import io.papermc.paper.plugin.provider.classloader.ConfiguredPluginClassLoader;
++import io.papermc.paper.plugin.provider.classloader.PaperClassLoaderStorage;
++import org.bukkit.craftbukkit.CraftServer;
++import org.jetbrains.annotations.Unmodifiable;
++import org.jspecify.annotations.Nullable;
++import java.util.Arrays;
++import java.util.List;
++import java.util.Map;
++import java.util.function.Function;
++import java.util.stream.Collectors;
++
++public class CanvasSourceResolver implements SourceResolver {
++    private final List<SourceInfo> plugins;
++    private final Map<String, SourceInfo> byName;
++
++    public CanvasSourceResolver(final List<SourceInfo> plugins) {
++        this.plugins = plugins;
++        this.byName = plugins.stream().collect(Collectors.toUnmodifiableMap(SourceInfo::name, Function.identity()));
++    }
++
++    public static CanvasSourceResolver fill(final CraftServer bukkitServer) {
++        return new CanvasSourceResolver(
++            Arrays.stream(bukkitServer.getPluginManager().getPlugins())
++                .map((plugin) -> {
++                    final PluginMeta meta = plugin.getPluginMeta();
++                    final String name = plugin.getName();
++                    final String version = meta.getVersion();
++                    final String description = meta.getDescription();
++                    final List<String> authors = meta.getAuthors();
++                    return new SourceInfo(
++                        name,
++                        version,
++                        description == null
++                            // protobuf would throw an NPE if null
++                            ? ""
++                            : description,
++                        authors,
++                        Source.Kind.KIND_PLUGIN
++                    );
++                })
++                .toList()
++        );
++    }
++
++    @Unmodifiable
++    @Override
++    public List<SourceInfo> known() {
++        return plugins;
++    }
++
++    @Nullable
++    @Override
++    public SourceInfo identify(final String className) {
++        final Class<?> clazz = lookup(className);
++        if (clazz != null && clazz.getClassLoader() instanceof final ConfiguredPluginClassLoader loader) {
++            return byName.get(loader.getConfiguration().getName());
++        }
++        return null;
++    }
++
++    @Nullable
++    public Class<?> lookup(final String className) {
++        try {
++            return Class.forName(className);
++        } catch (final ClassNotFoundException ignored) {
++            for (final ConfiguredPluginClassLoader loader : ((PaperPluginClassLoaderStorage) PaperClassLoaderStorage.instance()).getGlobalGroup().getClassLoaders()) {
++                try {
++                    final Class<?> loadedClass = loader.loadClass(className, true, false, true);
++                    if (loadedClass != null) {
++                        return loadedClass;
++                    }
++                } catch (final ClassNotFoundException ignored0) {
++                    // not in this plugin, try the next one
++                }
++            }
++            return null;
++        }
 +    }
 +}
 diff --git a/io/canvasmc/canvas/profiler/ProfilerCommand.java b/io/canvasmc/canvas/profiler/ProfilerCommand.java
