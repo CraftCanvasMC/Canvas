@@ -244,8 +244,7 @@ public class GlobalConfiguration extends Part {
                 WorldDistanceSubCommand.class,
                 ReloadSubCommand.class,
                 MobCapsSubCommand.class,
-                RegionTickSubCommand.class // TODO - merge this into regiondata command
-                // RegionDataCommand.class // TODO - regiondata command
+                RegionTickSubCommand.class
             );
 
             broadcast("Registered all Canvas commands", INFO);
@@ -619,6 +618,17 @@ public class GlobalConfiguration extends Part {
         private boolean enableLogCleaner = false;
         private String cleanerTimeSpan = "30d";
         public boolean logEnderPearlRewriteActions = true;
+    }
+
+    public Profiler profiler = new Profiler();
+
+    public static class Profiler extends Part {
+
+        {
+            option("maxAreaChunks").docs("The most chunks an area profile can force load and follow");
+        }
+
+        public int maxAreaChunks = 256;
     }
 
     public EnchantCommand enchantCommand = new EnchantCommand();

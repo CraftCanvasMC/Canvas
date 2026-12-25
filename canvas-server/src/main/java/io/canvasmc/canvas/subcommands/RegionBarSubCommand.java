@@ -1,7 +1,6 @@
 package io.canvasmc.canvas.subcommands;
 
 import com.mojang.brigadier.Command;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
@@ -11,6 +10,7 @@ import java.util.Collection;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -33,7 +33,7 @@ public class RegionBarSubCommand implements SubCommand {
     @Override
     public LiteralArgumentBuilder<CommandSourceStack> construct(final LiteralArgumentBuilder<CommandSourceStack> base, final CommandBuildContext buildContext) {
         return base
-            .then(argument("type", StringArgumentType.word())
+            .then(argument("type", StringArgument.word())
                 .suggests((_, builder) -> {
                     for (final BarType val : BarType.values()) {
                         builder.suggest(val.name().toLowerCase());
@@ -43,7 +43,7 @@ public class RegionBarSubCommand implements SubCommand {
                 .executes(context -> {
                     final CommandSourceStack source = context.getSource();
                     final ServerPlayer sourcePlayer = source.getPlayerOrException();
-                    final BarType barType = parse(StringArgumentType.getString(context, "type"));
+                    final BarType barType = parse(StringArgument.getString(context, "type"));
 
                     sourcePlayer.getBukkitEntity().taskScheduler.scheduleOrExecute((ServerPlayer entityPlayer) -> {
                         toggleRegionBar(source, entityPlayer, barType);
@@ -54,7 +54,7 @@ public class RegionBarSubCommand implements SubCommand {
                 .then(argument("players", EntityArgument.players())
                     .executes(context -> {
                         final Collection<ServerPlayer> targets = EntityArgument.getPlayers(context, "players");
-                        final BarType barType = parse(StringArgumentType.getString(context, "type"));
+                        final BarType barType = parse(StringArgument.getString(context, "type"));
 
                         for (final ServerPlayer selected : targets) {
                             selected.getBukkitEntity().taskScheduler.scheduleOrExecute((ServerPlayer entityPlayer) -> {
@@ -64,7 +64,7 @@ public class RegionBarSubCommand implements SubCommand {
 
                         return Command.SINGLE_SUCCESS;
                     })
-                    .then(argument("placement", StringArgumentType.word())
+                    .then(argument("placement", StringArgument.word())
                         .suggests((_, builder) -> {
                             builder.suggest("action_bar");
                             builder.suggest("boss_bar");
@@ -73,8 +73,8 @@ public class RegionBarSubCommand implements SubCommand {
                         .executes(context -> {
                             final CommandSourceStack contextSource = context.getSource();
                             final Collection<ServerPlayer> targets = EntityArgument.getPlayers(context, "players");
-                            final String placementRaw = StringArgumentType.getString(context, "placement").toLowerCase();
-                            final BarType barType = parse(StringArgumentType.getString(context, "type"));
+                            final String placementRaw = StringArgument.getString(context, "placement").toLowerCase();
+                            final BarType barType = parse(StringArgument.getString(context, "type"));
 
                             final RegionResourceBar.Placement newPlacement =
                                 switch (placementRaw.toLowerCase()) {
