@@ -1,0 +1,1830 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dueris <duerismc@gmail.com>
+Date: Tue, 17 Nov 2026 11:24:50 -0700
+Subject: [PATCH] Amethyst Profiler
+
+
+diff --git a/io/canvasmc/canvas/profiler/CanvasNetwork.java b/io/canvasmc/canvas/profiler/CanvasNetwork.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..45a419d159b4ab77515c0827ee9d39fa54e3095c
+--- /dev/null
++++ b/io/canvasmc/canvas/profiler/CanvasNetwork.java
+@@ -0,0 +1,121 @@
++package io.canvasmc.canvas.profiler;
++
++import io.canvasmc.amethyst.monitor.ConnectionTraffic;
++import io.canvasmc.amethyst.monitor.NetworkModule;
++import io.canvasmc.amethyst.monitor.NetworkPlatform;
++import io.netty.buffer.ByteBuf;
++import io.netty.channel.ChannelDuplexHandler;
++import io.netty.channel.ChannelHandlerContext;
++import io.netty.channel.ChannelPromise;
++import io.papermc.paper.network.ChannelInitializeListenerHolder;
++import io.papermc.paper.threadedregions.ThreadedRegionizer;
++import io.papermc.paper.threadedregions.TickRegions;
++import net.minecraft.network.Connection;
++import net.minecraft.network.HandlerNames;
++import net.minecraft.network.protocol.Packet;
++import net.minecraft.server.level.ServerPlayer;
++import net.minecraft.world.level.ChunkPos;
++import org.bukkit.NamespacedKey;
++import org.jetbrains.annotations.Contract;
++import org.jspecify.annotations.Nullable;
++
++public final class CanvasNetwork implements NetworkPlatform<Connection, Packet<?>> {
++    public static final CanvasNetwork INSTANCE = new CanvasNetwork();
++    public static final NamespacedKey LISTENER_KEY = new NamespacedKey("canvas", "amethyst");
++
++    private CanvasNetwork() {
++    }
++
++    static void install() {
++        ChannelInitializeListenerHolder.addListener(LISTENER_KEY, (channel) -> {
++            if (channel.pipeline().get(HandlerNames.PACKET_HANDLER) instanceof Connection connection) {
++                final Traffic traffic = new Traffic(connection);
++                channel.pipeline().addFirst("amethyst_bytes", new Counter(traffic, false));
++                channel.pipeline().addBefore(HandlerNames.PACKET_HANDLER, "amethyst_packets", new Counter(traffic, true));
++                channel.closeFuture().addListener((_) -> traffic.close());
++            }
++        });
++    }
++
++    @Override
++    public long connectionHandle(final Connection connection) {
++        final ServerPlayer player = connection.getPlayer();
++        //noinspection ConstantValue - it's nullable, trust
++        if (player == null) {
++            return NetworkModule.NO_HANDLE;
++        }
++
++        final ChunkPos chunk = player.chunkPosition();
++        final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData>
++            region = player.level().regioniser.getRegionAtUnsynchronised(chunk.x(), chunk.z());
++        return region == null ? NetworkModule.NO_HANDLE : RegionHooks.handle(region);
++    }
++
++    @Override
++    public String describePacket(final Packet<?> packet) {
++        return packet.type().id().toString();
++    }
++
++    private static final class Traffic {
++        private final Connection connection;
++
++        @Nullable
++        private ConnectionTraffic<Connection> cached;
++
++        private Traffic(final Connection connection) {
++            this.connection = connection;
++        }
++
++        @Contract("null -> null; !null -> !null")
++        @Nullable
++        private ConnectionTraffic<Connection> current(
++            @Nullable
++            final NetworkModule<Connection, Packet<?>> module
++        ) {
++            return cached = module == null ? null : module.traffic(connection, cached);
++        }
++
++        private void close() {
++            if (cached != null) {
++                cached.close();
++                cached = null;
++            }
++        }
++    }
++
++    private static final class Counter extends ChannelDuplexHandler {
++        private final Traffic traffic;
++        private final boolean packets;
++
++        private Counter(final Traffic traffic, final boolean packets) {
++            this.traffic = traffic;
++            this.packets = packets;
++        }
++
++        private void count(final Object msg, final boolean in) {
++            final NetworkModule<Connection, Packet<?>> module = NetworkModule.active();
++            final ConnectionTraffic<Connection> counts = traffic.current(module);
++            if (counts == null) {
++                return;
++            }
++
++            if (packets && msg instanceof Packet<?> packet) {
++                module.packet(counts, packet, in);
++            } else if (!packets && msg instanceof ByteBuf buf) {
++                counts.bytes(buf.readableBytes(), in);
++            }
++        }
++
++        @Override
++        public void channelRead(final ChannelHandlerContext ctx, final Object msg) throws Exception {
++            count(msg, true);
++            super.channelRead(ctx, msg);
++        }
++
++        @Override
++        public void write(final ChannelHandlerContext ctx, final Object msg, final ChannelPromise promise) throws Exception {
++            count(msg, false);
++            super.write(ctx, msg, promise);
++        }
++    }
++}
+diff --git a/io/canvasmc/canvas/profiler/CanvasPlatform.java b/io/canvasmc/canvas/profiler/CanvasPlatform.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..f77f26b16d4251e965d21f0a0b6bd174fc46796d
+--- /dev/null
++++ b/io/canvasmc/canvas/profiler/CanvasPlatform.java
+@@ -0,0 +1,111 @@
++package io.canvasmc.canvas.profiler;
++
++import io.canvasmc.amethyst.PlatformImplementation;
++import io.canvasmc.amethyst.environment.ConfigFile;
++import io.canvasmc.amethyst.monitor.NetworkPlatform;
++import io.canvasmc.amethyst.source.SourceResolver;
++import io.papermc.paper.ServerBuildInfo;
++import io.papermc.paper.ServerBuildInfoImpl;
++import it.unimi.dsi.fastutil.objects.ObjectArrayList;
++import java.nio.file.Path;
++import java.util.Arrays;
++import java.util.List;
++import java.util.stream.Stream;
++import net.minecraft.server.MinecraftServer;
++import net.minecraft.server.level.ServerLevel;
++
++public class CanvasPlatform implements PlatformImplementation {
++    private static final ServerBuildInfoImpl BUILD_INF = (ServerBuildInfoImpl) ServerBuildInfo.buildInfo();
++
++    private static final List<String> YAML_CONFIGS = List.of(
++        "config/paper-global.yml",
++        "config/paper-world-defaults.yml",
++        "config/canvas-server.yml",
++        "config/canvas-worlds.yml"
++    );
++    private static final List<String> WORLD_CONFIGS = List.of("paper-world.yml", "canvas-patch.yml");
++    private static final List<String> HIDDEN_CONFIG_PATHS = List.of(
++        "proxies.velocity.secret",
++        "feature-seeds",
++        "structure-seeds",
++        "entities.spawning.slime-chunk-seed"
++    );
++
++    public CanvasPlatform() {
++        CanvasNetwork.install();
++    }
++
++    @Override
++    public String version() {
++        return BUILD_INF.minecraftVersionName();
++    }
++
++    @Override
++    public String name() {
++        return BUILD_INF.brandName();
++    }
++
++    @Override
++    public List<String> authors() {
++        // TODO - should we implement a better way?
++        return List.of(name() + " Team");
++    }
++
++    @Override
++    public SourceResolver sources() {
++        // only is called once a profiler starts, not recovery either, so this is fine
++        return CanvasSourceResolver.fill(MinecraftServer.getServer().server);
++    }
++
++    @Override
++    public List<String> serverMetricNames() {
++        return List.of("connections");
++    }
++
++    @Override
++    public void sampleServerMetrics(final long[] into) {
++        into[0] = MinecraftServer.getServer().getConnection().getConnections().size();
++    }
++
++    @Override
++    public Path directory() {
++        return MinecraftServer.getServer().getServerDirectory().toAbsolutePath();
++    }
++
++    @Override
++    public List<ConfigFile> configFiles() {
++        final MinecraftServer server = MinecraftServer.getServer();
++        final Path root = directory();
++        final List<ConfigFile> files = new ObjectArrayList<>();
++
++        // add server properties and the main YAML configs
++        files.add(new ConfigFile("server.properties", root.resolve("server.properties"), ConfigFile.Format.PROPERTIES));
++        for (final String name : YAML_CONFIGS) {
++            files.add(new ConfigFile(name, root.resolve(name), ConfigFile.Format.YAML));
++        }
++
++        // now add every per-world config
++        for (final ServerLevel level : server.getAllLevels()) {
++            final Path folder = server.storageSource.getDimensionPath(level.dimension()).toAbsolutePath();
++            for (final String name : WORLD_CONFIGS) {
++                final Path config = folder.resolve(name);
++                files.add(new ConfigFile(root.relativize(config).toString(), config, ConfigFile.Format.YAML));
++            }
++        }
++
++        return List.copyOf(files);
++    }
++
++    @Override
++    public List<String> hiddenConfigPaths() {
++        return Stream.concat(HIDDEN_CONFIG_PATHS.stream(), Arrays.stream(System.getProperty("amethyst.hiddenPaths", "").split(",")))
++            .map(String::trim)
++            .filter((path) -> !path.isEmpty())
++            .toList();
++    }
++
++    @Override
++    public NetworkPlatform<?, ?> network() {
++        return CanvasNetwork.INSTANCE;
++    }
++}
+diff --git a/io/canvasmc/canvas/profiler/CanvasSourceResolver.java b/io/canvasmc/canvas/profiler/CanvasSourceResolver.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..df2a6574bd5534289b17b013875d938bbbb07c2c
+--- /dev/null
++++ b/io/canvasmc/canvas/profiler/CanvasSourceResolver.java
+@@ -0,0 +1,86 @@
++package io.canvasmc.canvas.profiler;
++
++import io.canvasmc.amethyst.proto.Source;
++import io.canvasmc.amethyst.source.SourceInfo;
++import io.canvasmc.amethyst.source.SourceResolver;
++import io.papermc.paper.plugin.configuration.PluginMeta;
++import io.papermc.paper.plugin.entrypoint.classloader.group.PaperPluginClassLoaderStorage;
++import io.papermc.paper.plugin.provider.classloader.ConfiguredPluginClassLoader;
++import io.papermc.paper.plugin.provider.classloader.PaperClassLoaderStorage;
++import org.bukkit.craftbukkit.CraftServer;
++import org.jetbrains.annotations.Unmodifiable;
++import org.jspecify.annotations.Nullable;
++import java.util.Arrays;
++import java.util.List;
++import java.util.Map;
++import java.util.function.Function;
++import java.util.stream.Collectors;
++
++public class CanvasSourceResolver implements SourceResolver {
++    private final List<SourceInfo> plugins;
++    private final Map<String, SourceInfo> byName;
++
++    public CanvasSourceResolver(final List<SourceInfo> plugins) {
++        this.plugins = plugins;
++        this.byName = plugins.stream().collect(Collectors.toUnmodifiableMap(SourceInfo::name, Function.identity()));
++    }
++
++    public static CanvasSourceResolver fill(final CraftServer bukkitServer) {
++        return new CanvasSourceResolver(
++            Arrays.stream(bukkitServer.getPluginManager().getPlugins())
++                .map((plugin) -> {
++                    final PluginMeta meta = plugin.getPluginMeta();
++                    final String name = plugin.getName();
++                    final String version = meta.getVersion();
++                    final String description = meta.getDescription();
++                    final List<String> authors = meta.getAuthors();
++                    return new SourceInfo(
++                        name,
++                        version,
++                        description == null
++                            // protobuf would throw an NPE if null
++                            ? ""
++                            : description,
++                        authors,
++                        Source.Kind.KIND_PLUGIN
++                    );
++                })
++                .toList()
++        );
++    }
++
++    @Unmodifiable
++    @Override
++    public List<SourceInfo> known() {
++        return plugins;
++    }
++
++    @Nullable
++    @Override
++    public SourceInfo identify(final String className) {
++        final Class<?> clazz = lookup(className);
++        if (clazz != null && clazz.getClassLoader() instanceof final ConfiguredPluginClassLoader loader) {
++            return byName.get(loader.getConfiguration().getName());
++        }
++        return null;
++    }
++
++    @Nullable
++    public Class<?> lookup(final String className) {
++        try {
++            return Class.forName(className);
++        } catch (final ClassNotFoundException ignored) {
++            for (final ConfiguredPluginClassLoader loader : ((PaperPluginClassLoaderStorage) PaperClassLoaderStorage.instance()).getGlobalGroup().getClassLoaders()) {
++                try {
++                    final Class<?> loadedClass = loader.loadClass(className, true, false, true);
++                    if (loadedClass != null) {
++                        return loadedClass;
++                    }
++                } catch (final ClassNotFoundException ignored0) {
++                    // not in this plugin, try the next one
++                }
++            }
++            return null;
++        }
++    }
++}
+diff --git a/io/canvasmc/canvas/profiler/ProfilerCommand.java b/io/canvasmc/canvas/profiler/ProfilerCommand.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..e301ff96f45a029cf393622bdf944207b87c0494
+--- /dev/null
++++ b/io/canvasmc/canvas/profiler/ProfilerCommand.java
+@@ -0,0 +1,546 @@
++package io.canvasmc.canvas.profiler;
++
++import ca.spottedleaf.concurrentutil.util.Priority;
++import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager;
++import com.mojang.brigadier.CommandDispatcher;
++import com.mojang.brigadier.builder.ArgumentBuilder;
++import com.mojang.brigadier.builder.LiteralArgumentBuilder;
++import com.mojang.brigadier.builder.RequiredArgumentBuilder;
++import com.mojang.brigadier.context.CommandContext;
++import com.mojang.brigadier.context.ParsedCommandNode;
++import com.mojang.brigadier.exceptions.CommandSyntaxException;
++import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
++import com.mojang.brigadier.tree.CommandNode;
++import com.mojang.brigadier.tree.LiteralCommandNode;
++import io.canvasmc.amethyst.AmethystUtils;
++import io.canvasmc.amethyst.PlatformImplementation;
++import io.canvasmc.amethyst.module.ModuleRegistry;
++import io.canvasmc.amethyst.monitor.ServerModule;
++import io.canvasmc.amethyst.profile.Profile;
++import io.canvasmc.amethyst.profile.ProfileSettings;
++import io.canvasmc.amethyst.proto.Metadata;
++import io.canvasmc.amethyst.sampler.SamplerSettings;
++import io.canvasmc.amethyst.timeline.Focus;
++import io.canvasmc.amethyst.timeline.FocusArea;
++import io.canvasmc.canvas.GlobalConfiguration;
++import io.canvasmc.canvas.util.TimeSpan;
++import io.papermc.paper.threadedregions.RegionizedServer;
++import io.papermc.paper.threadedregions.TickRegionScheduler;
++import io.papermc.paper.threadedregions.TickRegions;
++import it.unimi.dsi.fastutil.objects.ObjectArrayList;
++import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
++import java.time.Duration;
++import java.util.List;
++import java.util.Set;
++import java.util.concurrent.CancellationException;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.function.LongFunction;
++import net.minecraft.commands.CommandSourceStack;
++import net.minecraft.commands.ParseContext;
++import net.minecraft.commands.arguments.DimensionArgument;
++import net.minecraft.commands.arguments.IntegerArgument;
++import net.minecraft.commands.arguments.StringArgument;
++import net.minecraft.commands.arguments.coordinates.ColumnPosArgument;
++import net.minecraft.commands.arguments.coordinates.Coordinates;
++import net.minecraft.core.BlockPos;
++import net.minecraft.network.chat.Component;
++import net.minecraft.server.MinecraftServer;
++import net.minecraft.server.level.ChunkMap;
++import net.minecraft.server.level.ColumnPos;
++import net.minecraft.server.level.ServerLevel;
++import net.minecraft.server.level.TicketType;
++import net.minecraft.server.permissions.Permissions;
++import net.minecraft.world.level.ChunkPos;
++import net.minecraft.world.level.border.WorldBorder;
++import org.jspecify.annotations.Nullable;
++
++import static net.minecraft.commands.Commands.argument;
++import static net.minecraft.commands.Commands.literal;
++
++public final class ProfilerCommand {
++
++    private static final String NAME = "profiler";
++    private static final String PERMISSION = "canvas.command." + NAME;
++
++    private static final String ALL = "all";
++    private static final String GLOBAL_TICK = "global-tick";
++    private static final String HERE = "here";
++    private static final String AREA = "area";
++
++    private static final String RADIUS = "radius";
++    private static final String WORLD = "world";
++    private static final String FROM = "from";
++    private static final String TO = "to";
++    private static final String TIME = "time";
++
++    private static final String FLAG = "--";
++    private static final String NO = FLAG + "no-";
++    private static final String NO_SAMPLER = NO + "sampler";
++    private static final String NO_ALLOC = NO + "alloc";
++    private static final String NO_LOCK = NO + "lock";
++    private static final String EVERYTHING = FLAG + "everything";
++    private static final String TIMEOUT = FLAG + "timeout";
++
++    private static final int DEFAULT_RADIUS = 32;
++    private static final Duration METRIC_INTERVAL = Duration.ofSeconds(1L);
++    private static final AtomicBoolean AREA_STARTING = new AtomicBoolean();
++
++    private ProfilerCommand() {
++    }
++
++    public static void register(final CommandDispatcher<CommandSourceStack> dispatcher) {
++        final LiteralCommandNode<CommandSourceStack> all = literal(ALL).executes(ProfilerCommand::start).build();
++        final List<CommandNode<CommandSourceStack>> options = options(all);
++        options.forEach(all::addChild);
++
++        final RequiredArgumentBuilder<CommandSourceStack, Integer>
++            radius = argument(RADIUS, IntegerArgument.integer(0)).executes(ProfilerCommand::start);
++        final RequiredArgumentBuilder<CommandSourceStack, Coordinates>
++            to = with(argument(TO, ColumnPosArgument.columnPos()).executes(ProfilerCommand::start), options);
++        final RequiredArgumentBuilder<CommandSourceStack, Coordinates>
++            from = argument(FROM, ColumnPosArgument.columnPos()).executes(ProfilerCommand::start).then(to);
++
++        final LiteralArgumentBuilder<CommandSourceStack> start = literal("start")
++            .then(all)
++            .then(with(literal(GLOBAL_TICK).executes(ProfilerCommand::start), options))
++            .then(with(literal(HERE).executes(ProfilerCommand::start), options).then(with(radius, options)))
++            .then(literal(AREA).then(argument(WORLD, DimensionArgument.dimension()).then(with(from, options))));
++
++        dispatcher.register(
++            literal(NAME)
++                .requires((source) -> source.hasPermission(Permissions.COMMANDS_ADMIN, PERMISSION))
++                .then(start)
++                .then(literal("stop").executes(ProfilerCommand::stop))
++                .then(literal("cancel").executes(ProfilerCommand::cancel))
++                .then(literal("status").executes(ProfilerCommand::status))
++        );
++    }
++
++    private static List<CommandNode<CommandSourceStack>> options(final CommandNode<CommandSourceStack> loop) {
++        final List<String> flags = new ObjectArrayList<>(List.of(NO_SAMPLER, NO_ALLOC, NO_LOCK, EVERYTHING));
++        for (final String id : ModuleRegistry.ids()) {
++            // the server module is the tick and thread rows, NEVER leave this out
++            if (!id.equals(ServerModule.ID)) {
++                flags.add(NO + id);
++            }
++        }
++
++        final List<CommandNode<CommandSourceStack>> out = new ObjectArrayList<>();
++        for (final String flag : flags) {
++            out.add(literal(flag).executes(ProfilerCommand::start).redirect(loop).build());
++        }
++
++        // timeout ends the options bc im too lazy to make it continue
++        final RequiredArgumentBuilder<CommandSourceStack, String> time = argument(TIME, StringArgument.word())
++            .suggests((_, suggestions) -> suggestions.suggest("5m").suggest("30m").suggest("1h").buildFuture())
++            .executes(ProfilerCommand::start);
++        out.add(literal(TIMEOUT).then(time).build());
++
++        return out;
++    }
++
++    private static <T extends ArgumentBuilder<CommandSourceStack, T>> T with(
++        final T builder,
++        final List<CommandNode<CommandSourceStack>> options
++    ) {
++        options.forEach(builder::then);
++        return builder;
++    }
++
++    private static int start(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
++        final CommandSourceStack source = context.getSource();
++        final Profile active = Profile.active();
++        if (active != null) {
++            throw fail(ProfilerFeedback.alreadyRunning(active.stopping()));
++        }
++
++        final List<CommandContext<CommandSourceStack>> stages = stages(context);
++        final CommandContext<CommandSourceStack> first = stages.getFirst();
++        final CommandContext<CommandSourceStack> last = stages.getLast();
++        final Set<String> flags = createFlags(stages);
++
++        final Duration timeout = has(last, TIME)
++            ? timeout(StringArgument.getString(last, TIME))
++            : Duration.ZERO;
++        final String mode = mode(first);
++
++        switch (mode) {
++            case ALL -> start(source, settings(source, flags, timeout, null));
++            case GLOBAL_TICK -> start(source, settings(source, flags, timeout, Focus.GLOBAL_TICK));
++            case HERE -> {
++                final int radius = has(first, RADIUS) ? IntegerArgument.getInteger(first, RADIUS) : DEFAULT_RADIUS;
++                final BlockPos center = BlockPos.containing(source.getPosition());
++                startAround(source, source.getLevel(), center.getX(), center.getZ(), radius, flags, timeout);
++            }
++            case AREA -> {
++                final ServerLevel world = DimensionArgument.getDimension(first, WORLD);
++                final ColumnPos from = ColumnPosArgument.getColumnPos(first, FROM);
++                if (has(first, TO)) {
++                    final ColumnPos to = ColumnPosArgument.getColumnPos(first, TO);
++                    startArea(source, world, chunk(from), chunk(to), flags, timeout);
++                }
++                else {
++                    startAround(source, world, from.x(), from.z(), DEFAULT_RADIUS, flags, timeout);
++                }
++            }
++            default -> throw fail("Unknown mode " + mode);
++        }
++
++        return 1;
++    }
++
++    private static Set<String> createFlags(final List<CommandContext<CommandSourceStack>> stages) {
++        final Set<String> flags = new ObjectOpenHashSet<>();
++        for (final CommandContext<CommandSourceStack> stage : stages) {
++            for (final ParsedCommandNode<CommandSourceStack> node : stage.getNodes()) {
++                if (
++                    node.getNode() instanceof LiteralCommandNode<CommandSourceStack> literal
++                    && literal.getLiteral().startsWith(FLAG)
++                ) {
++                    flags.add(literal.getLiteral());
++                }
++            }
++        }
++
++        return flags;
++    }
++
++    @Nullable
++    private static Profile start(final CommandSourceStack source, final ProfileSettings settings) {
++        final Profile profile;
++        try {
++            profile = Profile.start(PlatformImplementation.get(), settings);
++        } catch (final RuntimeException thrown) {
++            final Component failed = ProfilerFeedback.error("Couldn't start: " + thrown.getMessage());
++            source.sendFailure(failed);
++            return null;
++        }
++
++        // tell them we started
++        source.sendSuccess(() -> ProfilerFeedback.started(profile), true);
++
++        // completes on the profiler thread, the reply goes back to the source's own
++        profile.finished().whenComplete((report, thrown) -> {
++            final Component finished = ProfilerFeedback.finished(profile, report, thrown);
++            if (thrown == null || thrown instanceof CancellationException) {
++                source.sendSuccess(() -> finished, true);
++            }
++            else {
++                source.sendFailure(finished);
++            }
++        });
++
++        return profile;
++    }
++
++    private static void startAround(
++        final CommandSourceStack source,
++        final ServerLevel world,
++        final int x,
++        final int z,
++        final int radius,
++        final Set<String> flags,
++        final Duration timeout
++    ) throws CommandSyntaxException {
++        final ChunkPos from = chunk((long) x - radius, (long) z - radius);
++        final ChunkPos to = chunk((long) x + radius, (long) z + radius);
++        startArea(source, world, from, to, flags, timeout);
++    }
++
++    private static void startArea(
++        final CommandSourceStack source,
++        final ServerLevel world,
++        final ChunkPos from,
++        final ChunkPos to,
++        final Set<String> flags,
++        final Duration timeout
++    ) throws CommandSyntaxException {
++        final long width = Math.abs((long) from.x() - to.x()) + 1L;
++        final long depth = Math.abs((long) from.z() - to.z()) + 1L;
++        final int limit = GlobalConfiguration.getInstance().profiler.maxAreaChunks;
++
++        // each side on its own first, so the product cant overflow
++        if (width > limit || depth > limit || width * depth > limit) {
++            throw fail(ProfilerFeedback.areaTooLarge(width, depth, limit));
++        }
++
++        final int minX = Math.min(from.x(), to.x());
++        final int minZ = Math.min(from.z(), to.z());
++        final int maxX = Math.max(from.x(), to.x());
++        final int maxZ = Math.max(from.z(), to.z());
++        final long chunks = width * depth;
++
++        final WorldBorder border = world.getWorldBorder();
++        final ChunkPos min = new ChunkPos(minX, minZ);
++        final ChunkPos max = new ChunkPos(maxX, maxZ);
++        if (!(
++            border.isWithinBounds(min.getMinBlockX(), min.getMinBlockZ())
++            && border.isWithinBounds(max.getMaxBlockX(), max.getMaxBlockZ())
++        )) {
++            // must be within the world border
++            throw fail("The area is outside the world border");
++        }
++
++        if (!AREA_STARTING.compareAndSet(false, true)) {
++            throw fail("Another area profile is starting already");
++        }
++
++        // place tickets at all the chunks
++        final ChunkHolderManager tickets = world.moonrise$getChunkTaskScheduler().chunkHolderManager;
++        forEachChunk(
++            minX,
++            minZ,
++            maxX,
++            maxZ,
++            (x, z) -> tickets.addTicketAtLevel(
++                TicketType.REGION_PROFILING_HOLD,
++                x,
++                z,
++                ChunkMap.FORCED_TICKET_LEVEL,
++                null
++            )
++        );
++
++        // this releases all the tickets, call on exit and exceptions
++        final Runnable release = () -> forEachChunk(
++            minX,
++            minZ,
++            maxX,
++            maxZ,
++            (x, z) -> tickets.removeTicketAtLevel(
++                TicketType.REGION_PROFILING_HOLD,
++                x,
++                z,
++                ChunkMap.FORCED_TICKET_LEVEL,
++                null
++            )
++        );
++
++        final String name = world.dimension().identifier().toString();
++        final int centerX = (minX + maxX + 1) * 8;
++        final int centerZ = (minZ + maxZ + 1) * 8;
++        AmethystUtils.LOGGER.info(
++            "Loading {} chunks around [{}, {}] in {} for the area profile",
++            chunks,
++            centerX,
++            centerZ,
++            name
++        );
++
++        // the handle is only known on the region itself
++        final LongFunction<FocusArea> area = (handle) -> new FocusArea(name, minX, minZ, maxX, maxZ, handle);
++
++        world.moonrise$loadChunksAsync(
++            minX,
++            maxX,
++            minZ,
++            maxZ,
++            Priority.HIGHEST,
++            (_) -> {
++                // schedule to the anchor chunk, since this is always called on whichever chunk loaded last
++                RegionizedServer.getInstance().taskQueue.queueChunkTask(
++                    world,
++                    minX,
++                    minZ,
++                    () -> startLoaded(source, area, flags, timeout, release),
++                    Priority.HIGHEST
++                );
++            }
++        );
++    }
++
++    // runs on the region owning the anchor chunk, the one the area starts out in
++    private static void startLoaded(
++        final CommandSourceStack source,
++        final LongFunction<FocusArea> area,
++        final Set<String> flags,
++        final Duration timeout,
++        final Runnable release
++    ) {
++        try {
++            final long handle = TickRegionScheduler.getCurrentRegion().getData().id;
++            final Profile profile = start(source, settings(source, flags, timeout, area.apply(handle)));
++            if (profile == null) {
++                release.run();
++                return;
++            }
++
++            profile.finished().whenComplete((_, _) -> release.run());
++        } catch (final Throwable thrown) {
++            release.run();
++            source.sendFailure(ProfilerFeedback.error("Couldn't start the area profile: " + thrown.getMessage()));
++        } finally {
++            AREA_STARTING.set(false);
++        }
++    }
++
++    private static int stop(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
++        final Profile profile = notStopping();
++        context.getSource().sendSuccess(ProfilerFeedback::stopping, true);
++        profile.stop(Metadata.StopReason.STOP_REASON_COMMAND);
++        return 1;
++    }
++
++    private static int cancel(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
++        final Profile profile = notStopping();
++        context.getSource().sendSuccess(ProfilerFeedback::cancelling, true);
++        profile.cancel();
++        return 1;
++    }
++
++    private static int status(final CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
++        final Component status = ProfilerFeedback.status(running());
++        context.getSource().sendSuccess(() -> status, false);
++        return 1;
++    }
++
++    private static ProfileSettings settings(
++        final CommandSourceStack source,
++        final Set<String> flags,
++        final Duration timeout,
++        @Nullable
++        final Focus focus
++    ) {
++        final PlatformImplementation platform = PlatformImplementation.get();
++        final SamplerSettings defaults = SamplerSettings.DEFAULT;
++        final SamplerSettings sampler = flags.contains(NO_SAMPLER) ? null : new SamplerSettings(
++            defaults.cpuInterval(),
++            defaults.wallInterval(),
++            defaults.allocation() && !flags.contains(NO_ALLOC),
++            defaults.allocationInterval(),
++            defaults.lock() && !flags.contains(NO_LOCK),
++            defaults.lockThreshold(),
++            flags.contains(EVERYTHING)
++        );
++
++        final List<String> without = new ObjectArrayList<>();
++        for (final String id : ModuleRegistry.ids()) {
++            if (flags.contains(NO + id)) {
++                without.add(id);
++            }
++        }
++
++        return new ProfileSettings(
++            ProfilerLifecycle.directory(),
++            sampler,
++            METRIC_INTERVAL,
++            Duration.ofSeconds(platform.partCycleSeconds()),
++            timeout,
++            without,
++            TickRegions.getRegionChunkShift(),
++            focus,
++            source.getTextName()
++        );
++    }
++
++    @SuppressWarnings("unchecked")
++    private static List<CommandContext<CommandSourceStack>> stages(final CommandContext<CommandSourceStack> context) {
++        final CommandSourceStack source = context.getSource();
++        final String input = context.getInput();
++        final List<CommandContext<CommandSourceStack>> out = new ObjectArrayList<>();
++
++        CommandContext<?> stage = MinecraftServer.getServer().getCommands().parseBox()
++            .parse(input, ParseContext.of(source))
++            .parseResults
++            .getContext()
++            .build(input);
++
++        int first = 0;
++        while (stage != null) {
++            final CommandContext<CommandSourceStack>
++                copied = ((CommandContext<CommandSourceStack>) stage).copyFor(source);
++            if (!copied.getNodes().isEmpty() && copied.getNodes().getFirst().getNode().getName().equals(NAME)) {
++                first = out.size();
++            }
++
++            out.add(copied);
++            stage = stage.getChild();
++        }
++
++        return new ObjectArrayList<>(out.subList(first, out.size()));
++    }
++
++    private static String mode(final CommandContext<CommandSourceStack> first) throws CommandSyntaxException {
++        for (final ParsedCommandNode<CommandSourceStack> node : first.getNodes()) {
++            final String name = node.getNode().getName();
++            if (name.equals(ALL) || name.equals(GLOBAL_TICK) || name.equals(HERE) || name.equals(AREA)) {
++                return name;
++            }
++        }
++
++        throw fail("No profiler mode in " + first.getInput());
++    }
++
++    private static boolean has(final CommandContext<CommandSourceStack> stage, final String name) {
++        for (final ParsedCommandNode<CommandSourceStack> node : stage.getNodes()) {
++            if (node.getNode().getName().equals(name)) {
++                return true;
++            }
++        }
++
++        return false;
++    }
++
++    private static Duration timeout(final String input) throws CommandSyntaxException {
++        try {
++            return Duration.ofNanos(TimeSpan.parse(input).asNanoSpan());
++        } catch (final IllegalArgumentException iae) {
++            throw fail(iae.getMessage());
++        } catch (final ArithmeticException ae) {
++            throw fail("The timeout " + input + " is too long");
++        }
++    }
++
++    private static Profile running() throws CommandSyntaxException {
++        final Profile profile = Profile.active();
++        if (profile == null) {
++            throw fail("No profile is running");
++        }
++
++        return profile;
++    }
++
++    private static Profile notStopping() throws CommandSyntaxException {
++        final Profile profile = running();
++        if (profile.stopping()) {
++            throw fail("The profile is already stopping");
++        }
++
++        return profile;
++    }
++
++    private static ChunkPos chunk(final ColumnPos column) {
++        return chunk(column.x(), column.z());
++    }
++
++    private static ChunkPos chunk(final long blockX, final long blockZ) {
++        return new ChunkPos((int) (blockX >> 4), (int) (blockZ >> 4));
++    }
++
++    private static void forEachChunk(
++        final int minX,
++        final int minZ,
++        final int maxX,
++        final int maxZ,
++        final ChunkAction action
++    ) {
++        for (int x = minX; x <= maxX; x++) {
++            for (int z = minZ; z <= maxZ; z++) {
++                action.accept(x, z);
++            }
++        }
++    }
++
++    private static CommandSyntaxException fail(final String message) {
++        return fail(ProfilerFeedback.error(message));
++    }
++
++    private static CommandSyntaxException fail(final Component message) {
++        return new SimpleCommandExceptionType(message).create();
++    }
++
++    @FunctionalInterface
++    private interface ChunkAction {
++        void accept(final int x, final int z);
++    }
++}
+diff --git a/io/canvasmc/canvas/profiler/ProfilerFeedback.java b/io/canvasmc/canvas/profiler/ProfilerFeedback.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..df5d8fcd79969013317cd04ea2da43ccc50f32fd
+--- /dev/null
++++ b/io/canvasmc/canvas/profiler/ProfilerFeedback.java
+@@ -0,0 +1,497 @@
++package io.canvasmc.canvas.profiler;
++
++import ca.spottedleaf.common.time.TickData;
++import io.canvasmc.amethyst.module.ModuleRegistry;
++import io.canvasmc.amethyst.profile.Profile;
++import io.canvasmc.amethyst.profile.ProfileSettings;
++import io.canvasmc.amethyst.proto.Metadata;
++import io.canvasmc.amethyst.sampler.SamplerSettings;
++import io.canvasmc.amethyst.timeline.Focus;
++import io.canvasmc.amethyst.timeline.FocusArea;
++import io.papermc.paper.threadedregions.RegionizedServer;
++import io.papermc.paper.threadedregions.TickRegions;
++import io.papermc.paper.threadedregions.commands.CommandUtil;
++import it.unimi.dsi.fastutil.longs.LongList;
++import it.unimi.dsi.fastutil.objects.ObjectArrayList;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.time.Duration;
++import java.util.List;
++import java.util.Locale;
++import java.util.concurrent.CancellationException;
++import java.util.concurrent.TimeUnit;
++import java.util.function.UnaryOperator;
++import net.minecraft.network.chat.ClickEvent;
++import net.minecraft.network.chat.Component;
++import net.minecraft.network.chat.HoverEvent;
++import net.minecraft.network.chat.MutableComponent;
++import net.minecraft.network.chat.Style;
++import net.minecraft.server.MinecraftServer;
++import net.minecraft.server.level.ServerLevel;
++import org.jspecify.annotations.Nullable;
++
++@SuppressWarnings("UnnecessaryUnicodeEscape")
++public final class ProfilerFeedback {
++
++    private static final int HEADER = 0xD9AEFF;
++    private static final int PRIMARY = 0xA974FF;
++    private static final int SECONDARY = 0xC9A0FF;
++    private static final int INFORMATION = 0xF3E8FF;
++    private static final int LIST = 0x8150E0;
++    private static final int GOOD = 0x7DF2B6;
++    private static final int WARN = 0xFFD36E;
++    private static final int ERROR = 0xFF6F91;
++    private static final int DIM = 0x8E86A0;
++
++    private static final String GEM = "\u2726";
++    private static final String DOT = "\u00B7";
++    private static final String ELLIPSIS = "\u2026";
++    private static final String TIMES = "\u00D7";
++    private static final String BRANCH = "\u2570";
++    private static final String BLOCK = "\u25A0";
++    private static final String SEPARATOR = " " + DOT + " ";
++
++    private static final int BAR_SEGMENTS = 15;
++    private static final String STOP = "/profiler stop";
++    private static final String CANCEL = "/profiler cancel";
++    private static final String STATUS = "/profiler status";
++
++    private ProfilerFeedback() {
++    }
++
++    public static Component error(final String message) {
++        return line(true, text(message, ERROR));
++    }
++
++    public static Component error(final String message, final Component hint) {
++        return lines(error(message), sub(hint));
++    }
++
++    public static Component alreadyRunning(final boolean saving) {
++        if (saving) {
++            return error("The last profile is still saving");
++        }
++
++        return line(true, text("A profile is already running", ERROR), text(SEPARATOR, DIM), command(STATUS));
++    }
++
++    public static Component areaTooLarge(final long width, final long depth, final int limit) {
++        return error(
++            "The area is " + width + TIMES + depth + " chunks, the limit is " + limit,
++            text("Raise ", DIM)
++                .append(text("profiler.max-area-chunks", SECONDARY))
++                .append(text(" in canvas-server.yml", DIM))
++        );
++    }
++
++    public static Component started(final Profile profile) {
++        final ProfileSettings settings = profile.settings();
++        final List<Component> out = new ObjectArrayList<>();
++
++        final MutableComponent first = line(false, text("Profiling ", PRIMARY));
++        first.append(focus(profile));
++        if (settings.timeout().isPositive()) {
++            first.append(text(" for ", PRIMARY)).append(text(duration(settings.timeout()), INFORMATION));
++        }
++
++        out.add(first);
++        out.add(sub(text("Saving as ", PRIMARY).append(file(profile.report(), settings))));
++        out.add(sub(
++            Component.empty()
++                .append(command(STOP))
++                .append(text(" to save, ", DIM))
++                .append(command(CANCEL))
++                .append(text(" to drop", DIM))
++        ));
++
++        final List<String> off = off(settings);
++        if (!off.isEmpty()) {
++            out.add(sub(text("Off: ", DIM).append(text(String.join(", ", off), SECONDARY))));
++        }
++
++        return lines(out.toArray(Component[]::new));
++    }
++
++    public static Component stopping() {
++        return line(false, text("Saving", PRIMARY), text(ELLIPSIS, DIM));
++    }
++
++    public static Component cancelling() {
++        return line(false, text("Cancelling", PRIMARY), text(ELLIPSIS, DIM));
++    }
++
++    public static Component finished(
++        final Profile profile,
++        @Nullable
++        final Path report,
++        @Nullable
++        final Throwable thrown
++    ) {
++        if (thrown instanceof CancellationException) {
++            return line(false, text("Cancelled, nothing saved", PRIMARY));
++        }
++
++        if (thrown != null || report == null) {
++            final String why = thrown == null ? "unknown" : String.valueOf(thrown.getMessage());
++            return error(
++                "Couldn't save the report: " + why,
++                text("The parts are kept and recovered on the next start", DIM)
++            );
++        }
++
++        final MutableComponent saved = line(false);
++        final Metadata.StopReason reason = profile.stopReason();
++        if (reason == Metadata.StopReason.STOP_REASON_TIMEOUT) {
++            saved.append(text("Time's up, ", PRIMARY)).append(text("saved ", GOOD));
++        }
++        else if (reason == Metadata.StopReason.STOP_REASON_SHUTDOWN) {
++            saved.append(text("Server stopping, ", PRIMARY)).append(text("saved ", GOOD));
++        }
++        else {
++            saved.append(text("Saved ", GOOD));
++        }
++
++        saved.append(file(report, profile.settings()));
++
++        final long elapsed = System.nanoTime() - profile.clock().startNano();
++        final MutableComponent details = text(duration(Duration.ofNanos(elapsed)), INFORMATION)
++            .append(text(SEPARATOR, LIST))
++            .append(text(profile.parts() + (profile.parts() == 1 ? " part" : " parts"), INFORMATION));
++
++        try {
++            details.append(text(SEPARATOR, LIST)).append(text(size(Files.size(report)), INFORMATION));
++        } catch (final IOException _) {
++            // the size is only a detail so idrc tbh
++        }
++
++        final int warnings = profile.warnings().size();
++        if (warnings > 0) {
++            details.append(text(SEPARATOR, LIST)).append(warnings(profile));
++        }
++
++        return lines(saved, sub(details));
++    }
++
++    public static Component status(final Profile profile) {
++        final ProfileSettings settings = profile.settings();
++        final long now = System.nanoTime();
++        final Duration elapsed = Duration.ofNanos(now - profile.clock().startNano());
++        final List<Component> out = new ObjectArrayList<>();
++
++        final Component path = text(profile.report().toAbsolutePath().toString(), DIM);
++        out.add(
++            Component.empty()
++                .append(text("Amethyst Profile", HEADER).withStyle(bold()))
++                .append(text(SEPARATOR + base(profile.report()), DIM).withStyle(hover(path)))
++        );
++
++        final MutableComponent mode = text("", PRIMARY);
++        final LongList chain = profile.focusChain();
++        switch (settings.focus()) {
++            case null -> mode.append(text("Every region", INFORMATION));
++            case Focus.GlobalTick _ -> mode.append(text("Global tick", INFORMATION));
++            case FocusArea area -> mode
++                .append(text("Area", INFORMATION))
++                .append(text(SEPARATOR, LIST))
++                .append(around(area));
++        }
++
++        out.add(item("Profiling: ", mode));
++
++        final MutableComponent running = text(duration(elapsed), INFORMATION);
++        if (settings.timeout().isPositive()) {
++            running
++                .append(text(" of ", PRIMARY))
++                .append(text(duration(settings.timeout()), INFORMATION))
++                .append(text("  "))
++                .append(bar((double) elapsed.toNanos() / settings.timeout().toNanos()));
++        }
++        else {
++            running.append(text(" (no timeout)", DIM));
++        }
++
++        out.add(item("Time: ", running));
++
++        final long interval = settings.partInterval().toNanos();
++        final long intoPart = elapsed.toNanos() % interval;
++        out.add(item(
++            "Part: ",
++            text(String.valueOf(elapsed.toNanos() / interval), INFORMATION)
++                .append(text(", next in ", PRIMARY))
++                .append(text(duration(Duration.ofNanos(interval - intoPart)), INFORMATION))
++        ));
++
++        out.add(now(settings.focus(), chain, now));
++        out.add(item("Sampler: ", sampler(settings.sampler())));
++        out.add(item("Modules: ", modules(settings)));
++        out.add(item("Started by: ", text(settings.startedBy(), INFORMATION)));
++
++        if (!profile.warnings().isEmpty()) {
++            out.add(item("Warnings: ", warnings(profile)));
++        }
++
++        if (profile.stopping()) {
++            out.add(item("Saving", text(ELLIPSIS, DIM)));
++        }
++
++        return lines(out.toArray(Component[]::new));
++    }
++
++    private static Component now(
++        @Nullable
++        final Focus focus,
++        final LongList chain,
++        final long now
++    ) {
++        if (focus == null) {
++            int regions = 0;
++            double util = 0.0;
++            for (final ServerLevel level : MinecraftServer.getServer().getAllLevels()) {
++                final List<TickData.@Nullable TickReportData> reports = new ObjectArrayList<>();
++                level.regioniser.computeForAllRegions(
++                    (region) -> reports.add(region.getData().getRegionSchedulingHandle().getTickReport15s(now))
++                );
++
++                for (final TickData.TickReportData report : reports) {
++                    regions++;
++                    util += report == null ? 0.0 : report.utilisation();
++                }
++            }
++
++            final double share = util / TickRegions.getScheduler().getTotalThreadCount();
++            return item(
++                "Now: ",
++                text(String.valueOf(regions), INFORMATION)
++                    .append(text(regions == 1 ? " region at " : " regions at ", PRIMARY))
++                    .append(text(percent(share), CommandUtil.getUtilisationColourRegion(share).value()))
++                    .append(text(" util", PRIMARY))
++            );
++        }
++
++        final TickData.TickReportData report = focus instanceof Focus.GlobalTick
++            ? RegionizedServer.getGlobalTickData().getTickReport15s(now)
++            : report(chain.getLong(chain.size() - 1), now);
++        if (report == null) {
++            return item("Now: ", text("no ticks yet", DIM));
++        }
++
++        final double tps = report.tpsData().segmentAll().average();
++        final double mspt = report.timePerTickData().segmentAll().average() / 1.0E6;
++        final double util = report.utilisation();
++        return item(
++            "Now: ",
++            text(String.format(Locale.ROOT, "%.2f", tps), CommandUtil.getColourForTPS(tps).value())
++                .append(text(" TPS at ", PRIMARY))
++                .append(text(String.format(Locale.ROOT, "%.2f", mspt), CommandUtil.getColourForMSPT(mspt).value()))
++                .append(text(" MSPT, ", PRIMARY))
++                .append(text(percent(util), CommandUtil.getUtilisationColourRegion(util).value()))
++                .append(text(" util", PRIMARY))
++        );
++    }
++
++    private static TickData.@Nullable TickReportData report(final long handle, final long now) {
++        final List<TickData.TickReportData> found = new ObjectArrayList<>(1);
++        for (final ServerLevel level : MinecraftServer.getServer().getAllLevels()) {
++            level.regioniser.computeForAllRegions((region) -> {
++                if (region.getData().id == handle) {
++                    found.add(region.getData().getRegionSchedulingHandle().getTickReport15s(now));
++                }
++            });
++        }
++
++        return found.isEmpty() ? null : found.getFirst();
++    }
++
++    private static Component focus(final Profile profile) {
++        return switch (profile.settings().focus()) {
++            case null -> text("every region", INFORMATION);
++            case Focus.GlobalTick _ -> text("the global tick", INFORMATION);
++            case FocusArea area -> text("the ", PRIMARY).append(around(area));
++        };
++    }
++
++    private static MutableComponent around(final FocusArea area) {
++        final int x = (area.minChunkX() + area.maxChunkX() + 1) * 8;
++        final int z = (area.minChunkZ() + area.maxChunkZ() + 1) * 8;
++        return text("region at ", PRIMARY)
++            .append(text("[" + x + ", " + z + "]", INFORMATION))
++            .append(text(" in ", PRIMARY))
++            .append(text(area.world(), INFORMATION));
++    }
++
++    private static List<String> off(final ProfileSettings settings) {
++        final List<String> out = new ObjectArrayList<>();
++        final SamplerSettings sampler = settings.sampler();
++        if (sampler == null) {
++            out.add("sampler");
++        }
++        else {
++            if (!sampler.allocation()) {
++                out.add("allocations");
++            }
++
++            if (!sampler.lock()) {
++                out.add("locks");
++            }
++        }
++
++        out.addAll(settings.without());
++
++        return out;
++    }
++
++    private static Component sampler(
++        @Nullable
++        final SamplerSettings sampler
++    ) {
++        if (sampler == null) {
++            return text("off", DIM);
++        }
++
++        return text("cpu", INFORMATION)
++            .append(text(SEPARATOR, LIST))
++            .append(text("wall", INFORMATION))
++            .append(text(SEPARATOR, LIST))
++            .append(sampler.allocation() ? text("alloc", INFORMATION) : struck("alloc"))
++            .append(text(SEPARATOR, LIST))
++            .append(sampler.lock() ? text("lock", INFORMATION) : struck("lock"))
++            .append(text(" every " + sampler.cpuInterval().toMillis() + "ms", DIM));
++    }
++
++    private static Component modules(final ProfileSettings settings) {
++        final MutableComponent out = text("", PRIMARY);
++        boolean first = true;
++        for (final String id : ModuleRegistry.ids()) {
++            if (!first) {
++                out.append(text(", ", PRIMARY));
++            }
++
++            first = false;
++            out.append(settings.without().contains(id) ? struck(id) : text(id, INFORMATION));
++        }
++
++        return out;
++    }
++
++    private static MutableComponent warnings(final Profile profile) {
++        final List<String> warnings = profile.warnings();
++        final String count = warnings.size() + (warnings.size() == 1 ? " warning" : " warnings");
++        return text(count, WARN).withStyle(hover(text(String.join("\n", warnings), WARN)));
++    }
++
++    private static Component bar(final double progress) {
++        final int filled = (int) Math.round(Math.clamp(progress, 0.0, 1.0) * BAR_SEGMENTS);
++        return text(BLOCK.repeat(filled), HEADER).append(text(BLOCK.repeat(BAR_SEGMENTS - filled), LIST));
++    }
++
++    private static MutableComponent file(final Path report, final ProfileSettings settings) {
++        final SamplerSettings sampler = settings.sampler();
++        final MutableComponent details = text("Sampler: ", PRIMARY)
++            .append(sampler(sampler))
++            .append(text("\nModules: ", PRIMARY))
++            .append(modules(settings))
++            .append(text("\nParts every ", PRIMARY))
++            .append(text(duration(settings.partInterval()), INFORMATION));
++
++        return text(report.getFileName().toString(), SECONDARY).withStyle(hover(details));
++    }
++
++    private static Component command(final String command) {
++        return text(command, INFORMATION).withStyle((style) -> style
++            .withUnderlined(true)
++            .withClickEvent(new ClickEvent.SuggestCommand(command))
++            .withHoverEvent(new HoverEvent.ShowText(text("Click to fill in " + command, DIM))));
++    }
++
++    private static Component item(final String label, final Component value) {
++        return Component.empty()
++            .append(text(" - ", LIST).withStyle(bold()))
++            .append(text(label, PRIMARY))
++            .append(value);
++    }
++
++    private static Component sub(final Component content) {
++        return text(" " + BRANCH + " ", LIST).append(content);
++    }
++
++    private static MutableComponent line(final boolean error, final Component... parts) {
++        final MutableComponent out = Component.empty()
++            .append(text("[", LIST).withStyle(bold()))
++            .append(text(GEM, error ? ERROR : HEADER))
++            .append(text("]", LIST).withStyle(bold()))
++            .append(text(" "));
++        for (final Component part : parts) {
++            out.append(part);
++        }
++
++        return out;
++    }
++
++    private static Component lines(final Component... lines) {
++        final MutableComponent out = Component.empty();
++        for (int i = 0; i < lines.length; i++) {
++            if (i > 0) {
++                out.append("\n");
++            }
++
++            out.append(lines[i]);
++        }
++
++        return out;
++    }
++
++    private static MutableComponent struck(final String text) {
++        return text(text, DIM).withStyle((style) -> style.withStrikethrough(true));
++    }
++
++    private static MutableComponent text(final String text, final int color) {
++        return Component.literal(text).withColor(color);
++    }
++
++    private static MutableComponent text(final String text) {
++        return Component.literal(text);
++    }
++
++    private static UnaryOperator<Style> bold() {
++        return (style) -> style.withBold(true);
++    }
++
++    private static UnaryOperator<Style> hover(final Component text) {
++        return (style) -> style.withHoverEvent(new HoverEvent.ShowText(text));
++    }
++
++    private static String base(final Path report) {
++        final String name = report.getFileName().toString();
++        final int dot = name.lastIndexOf('.');
++        return dot < 0 ? name : name.substring(0, dot);
++    }
++
++    private static String duration(final Duration duration) {
++        final long seconds = Math.max(0L, duration.toSeconds());
++        final long hours = TimeUnit.SECONDS.toHours(seconds);
++        final long minutes = TimeUnit.SECONDS.toMinutes(seconds) % 60L;
++        final long rest = seconds % 60L;
++        if (hours > 0L) {
++            return minutes == 0L ? hours + "h" : hours + "h " + minutes + "m";
++        }
++
++        if (minutes > 0L) {
++            return rest == 0L ? minutes + "m" : minutes + "m " + rest + "s";
++        }
++
++        return rest + "s";
++    }
++
++    private static String size(final long bytes) {
++        if (bytes >= 1024L * 1024L) {
++            return String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
++        }
++
++        return Math.max(1L, bytes / 1024L) + " KB";
++    }
++
++    private static String percent(final double fraction) {
++        return String.format(Locale.ROOT, "%.1f%%", fraction * 100.0);
++    }
++}
+diff --git a/io/canvasmc/canvas/profiler/ProfilerLifecycle.java b/io/canvasmc/canvas/profiler/ProfilerLifecycle.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..a424942247f0f769f4eadbf3c79e8f6cbc9935e5
+--- /dev/null
++++ b/io/canvasmc/canvas/profiler/ProfilerLifecycle.java
+@@ -0,0 +1,57 @@
++package io.canvasmc.canvas.profiler;
++
++import com.mojang.logging.LogUtils;
++import io.canvasmc.amethyst.PlatformImplementation;
++import io.canvasmc.amethyst.profile.Profile;
++import io.canvasmc.amethyst.proto.Metadata;
++import java.nio.file.Path;
++import java.util.concurrent.CancellationException;
++import java.util.concurrent.ExecutionException;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.TimeoutException;
++import org.slf4j.Logger;
++
++public final class ProfilerLifecycle {
++
++    private static final Logger LOGGER = LogUtils.getClassLogger();
++    private static final long SHUTDOWN_WAIT_SECONDS = 30L;
++
++    private ProfilerLifecycle() {
++    }
++
++    public static Path directory() {
++        return PlatformImplementation.get().directory().resolve("profiles");
++    }
++
++    public static void recover() {
++        try {
++            Profile.recover(directory());
++        } catch (final RuntimeException thrown) {
++            LOGGER.warn("Couldn't recover unfinished profiles", thrown);
++        }
++    }
++
++    public static void shutdown() {
++        final Profile profile = Profile.active();
++        if (profile == null) {
++            return;
++        }
++
++        LOGGER.info("Saving the running profile before shutting down...");
++        try {
++            profile.stop(Metadata.StopReason.STOP_REASON_SHUTDOWN).get(SHUTDOWN_WAIT_SECONDS, TimeUnit.SECONDS);
++        } catch (final CancellationException _) {
++            // canceled meanwhile, nothing to save
++        } catch (final TimeoutException _) {
++            // its parts stay on disk, the next start recovers them
++            LOGGER.warn(
++                "The profile took over {}s to save, it will be recovered on the next start",
++                SHUTDOWN_WAIT_SECONDS
++            );
++        } catch (final ExecutionException _) {
++            // the profile already logged why
++        } catch (final InterruptedException interrupted) {
++            Thread.currentThread().interrupt();
++        }
++    }
++}
+diff --git a/io/canvasmc/canvas/profiler/RegionHooks.java b/io/canvasmc/canvas/profiler/RegionHooks.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..6db2c0f7c7f4832119901c8e93a7a24f930d5d69
+--- /dev/null
++++ b/io/canvasmc/canvas/profiler/RegionHooks.java
+@@ -0,0 +1,192 @@
++package io.canvasmc.canvas.profiler;
++
++import io.canvasmc.amethyst.hooks.HookSession;
++import io.canvasmc.amethyst.hooks.ProfilerHooks;
++import io.canvasmc.amethyst.timeline.TimelineRecorder;
++import io.canvasmc.canvas.util.Util;
++import io.papermc.paper.threadedregions.ThreadedRegionizer;
++import io.papermc.paper.threadedregions.TickRegionScheduler;
++import io.papermc.paper.threadedregions.TickRegions;
++import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
++import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
++import java.util.List;
++import it.unimi.dsi.fastutil.objects.ObjectArrayList;
++import net.minecraft.server.MinecraftServer;
++import net.minecraft.server.level.ServerLevel;
++import org.jspecify.annotations.Nullable;
++
++public final class RegionHooks {
++
++    private RegionHooks() {
++    }
++
++    public static long handle(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region) {
++        return region.getData().id;
++    }
++
++    public static void created(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region) {
++        final HookSession session = ProfilerHooks.active();
++        if (session != null) {
++            session.timeline().created(world(region.getData().world), handle(region), region.getOwnedSections().toLongArray());
++        }
++    }
++
++    public static void destroyed(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region) {
++        final HookSession session = ProfilerHooks.active();
++        if (session != null) {
++            session.timeline().destroyed(world(region.getData().world), handle(region));
++        }
++    }
++
++    public static void active(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region) {
++        final HookSession session = ProfilerHooks.active();
++        if (session != null) {
++            session.timeline().active(world(region.getData().world), handle(region));
++        }
++    }
++
++    public static void inactive(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region) {
++        final HookSession session = ProfilerHooks.active();
++        if (session != null) {
++            session.timeline().inactive(world(region.getData().world), handle(region));
++        }
++    }
++
++    public static void merged(
++        final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> from,
++        final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> into
++    ) {
++        final HookSession session = ProfilerHooks.active();
++        if (session == null) {
++            return;
++        }
++
++        final LongOpenHashSet survivor = new LongOpenHashSet(into.getOwnedSections());
++        survivor.addAll(from.getOwnedSections());
++
++        session.timeline().merged(
++            world(into.getData().world),
++            handle(from),
++            handle(into),
++            survivor.toLongArray()
++        );
++    }
++
++    public static void split(
++        final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> from,
++        final List<ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData>> into
++    ) {
++        final HookSession session = ProfilerHooks.active();
++        if (session == null) {
++            return;
++        }
++
++        final long[] handles = new long[into.size()];
++        for (int i = 0; i < handles.length; i++) {
++            handles[i] = handle(into.get(i));
++        }
++
++        session.timeline().split(world(from.getData().world), handle(from), handles);
++    }
++
++    public static void globalTick(final List<ServerLevel> worlds) {
++        final HookSession session = ProfilerHooks.active();
++        if (session == null || !session.snapshotDue(System.nanoTime())) {
++            return;
++        }
++
++        int regionCount = 0;
++        for (final ServerLevel level : worlds) {
++            final List<ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData>>
++                live = new ObjectArrayList<>();
++            level.regioniser.computeForAllRegionsUnsynchronised(live::add);
++
++            final List<TimelineRecorder.Region> regions = new ObjectArrayList<>(live.size());
++            for (final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region : live) {
++                final long[] sections = region.getOwnedSections().toLongArray();
++                if (sections.length == 0) {
++                    // died after we listed it
++                    continue;
++                }
++
++                // updated by the owning region, safe to read from any thread
++                final TickRegions.RegionStats stats = region.getData().getRegionStats();
++                final Object2LongOpenHashMap<String> metrics = new Object2LongOpenHashMap<>(3);
++
++                metrics.put("chunks", stats.getChunkCount());
++                metrics.put("entities", stats.getEntityCount());
++                metrics.put("players", stats.getPlayerCount());
++
++                regions.add(new TimelineRecorder.Region(handle(region), sections, metrics));
++            }
++
++            regionCount += regions.size();
++            session.timeline().snapshot(world(level), regions);
++        }
++
++        final Object2LongOpenHashMap<String> global = new Object2LongOpenHashMap<>(3);
++        global.put("players", MinecraftServer.getServer().getPlayerCount());
++        global.put("regions", regionCount);
++        global.put("worlds", worlds.size());
++        session.timeline().globalMetrics(global);
++    }
++
++    public static void tickStart(
++        @Nullable
++        final HookSession session,
++        final TickRegionScheduler.RegionScheduleHandle handle,
++        final long nanoTime
++    ) {
++        if (session != null) {
++            session.tickStart(handle(handle), world(handle), nanoTime);
++        }
++    }
++
++    public static void tickEnd(
++        @Nullable
++        final HookSession session,
++        final TickRegionScheduler.RegionScheduleHandle handle,
++        final long nanoTime
++    ) {
++        if (session != null) {
++            session.tickEnd(handle(handle), world(handle), nanoTime);
++        }
++    }
++
++    public static void tasksStart(
++        @Nullable
++        final HookSession session,
++        final TickRegionScheduler.RegionScheduleHandle handle,
++        final long nanoTime
++    ) {
++        if (session != null) {
++            session.tasksStart(handle(handle), nanoTime);
++        }
++    }
++
++    public static void tasksEnd(
++        @Nullable
++        final HookSession session,
++        final TickRegionScheduler.RegionScheduleHandle handle,
++        final long startNanoTime,
++        final long endNanoTime
++    ) {
++        if (session != null) {
++            session.tasksEnd(handle(handle), world(handle), startNanoTime, endNanoTime);
++        }
++    }
++
++    // the global tick has no region
++    private static long handle(final TickRegionScheduler.RegionScheduleHandle handle) {
++        return handle.region == null ? 0L : handle(handle.region.region);
++    }
++
++    @Nullable
++    private static String world(final TickRegionScheduler.RegionScheduleHandle handle) {
++        return handle.region == null ? null : world(handle.region.world);
++    }
++
++    private static String world(final ServerLevel level) {
++        return Util.getLevelName(level);
++    }
++}
+diff --git a/io/canvasmc/canvas/profiler/package-info.java b/io/canvasmc/canvas/profiler/package-info.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..cfb1c5e1a8b73a6a301eb171c55d31242f861d1b
+--- /dev/null
++++ b/io/canvasmc/canvas/profiler/package-info.java
+@@ -0,0 +1,4 @@
++@NullMarked
++package io.canvasmc.canvas.profiler;
++
++import org.jspecify.annotations.NullMarked;
+diff --git a/io/papermc/paper/threadedregions/RegionShutdownThread.java b/io/papermc/paper/threadedregions/RegionShutdownThread.java
+index 7d5c16c513605ac149d8ce55d0cfe54a837bdb18..4023b9101358734199186a7128e987d9ce4edc42 100644
+--- a/io/papermc/paper/threadedregions/RegionShutdownThread.java
++++ b/io/papermc/paper/threadedregions/RegionShutdownThread.java
+@@ -304,6 +304,7 @@ public class RegionShutdownThread extends TickThread {
+             TickRegions.getScheduler().dumpAliveThreadTraces("Did not shut down in time");
+         }
+ 
++        io.canvasmc.canvas.profiler.ProfilerLifecycle.shutdown(); // Canvas - amethyst profiler
+         MinecraftServer.getServer().stopServer(); // stop part 1: most logic, kicking players, plugins, etc
+         // Canvas start - region threading
+         // this.playerList.removeAll(this.isRestarting); // Paper
+diff --git a/io/papermc/paper/threadedregions/RegionizedServer.java b/io/papermc/paper/threadedregions/RegionizedServer.java
+index a9490bd371d47355ad710fd29918186dcde9d471..88d9ac8adf6059092a498bc823d1b8ad32dc6398 100644
+--- a/io/papermc/paper/threadedregions/RegionizedServer.java
++++ b/io/papermc/paper/threadedregions/RegionizedServer.java
+@@ -297,6 +297,8 @@ public final class RegionizedServer {
+             this.globalTick(world, tickCount);
+         }
+ 
++        io.canvasmc.canvas.profiler.RegionHooks.globalTick(this.worlds); // Canvas - amethyst profiler
++
+         // tick connections
+         this.tickConnections();
+ 
+diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+index c3fd9244f57d776ad1d2212296f7915a3775813d..2b1321f9baa405ffc0ce2e629d0bc0f40ad0d36c 100644
+--- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+@@ -457,6 +457,23 @@ public final class TickRegionScheduler {
+ 
+         @Override
+         public final boolean runTasks(final BooleanSupplier canContinue) {
++        // Canvas start - amethyst profiler
++            final io.canvasmc.amethyst.hooks.HookSession amethyst = io.canvasmc.amethyst.hooks.ProfilerHooks.active();
++            if (amethyst == null) {
++                return this.internal$runTasks(canContinue);
++            }
++
++            final long start = System.nanoTime();
++            io.canvasmc.canvas.profiler.RegionHooks.tasksStart(amethyst, this, start);
++            try {
++                return this.internal$runTasks(canContinue);
++            } finally {
++                io.canvasmc.canvas.profiler.RegionHooks.tasksEnd(amethyst, this, start, System.nanoTime());
++            }
++        }
++
++        private boolean internal$runTasks(final BooleanSupplier canContinue) {
++        // Canvas end - amethyst profiler
+             if (this.cancelled.get()) {
+                 return false;
+             }
+@@ -512,6 +529,22 @@ public final class TickRegionScheduler {
+ 
+         @Override
+         public final boolean runTick() {
++        // Canvas start - amethyst profiler
++            final io.canvasmc.amethyst.hooks.HookSession amethyst = io.canvasmc.amethyst.hooks.ProfilerHooks.active();
++            if (amethyst == null) {
++                return this.internal$runTick();
++            }
++
++            io.canvasmc.canvas.profiler.RegionHooks.tickStart(amethyst, this, System.nanoTime());
++            try {
++                return this.internal$runTick();
++            } finally {
++                io.canvasmc.canvas.profiler.RegionHooks.tickEnd(amethyst, this, System.nanoTime());
++            }
++        }
++
++        private boolean internal$runTick() {
++        // Canvas end - amethyst profiler
+             // Remember, we are supposed use setScheduledStart if we return true here, otherwise
+             // the scheduler will try to schedule for the same time.
+             if (this.cancelled.get()) {
+diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/paper/threadedregions/TickRegions.java
+index 062e39c046d65ec36bf6a813a94a75674f056259..36a367301f9ab156efa508bb33ef0819125ff300 100644
+--- a/io/papermc/paper/threadedregions/TickRegions.java
++++ b/io/papermc/paper/threadedregions/TickRegions.java
+@@ -124,6 +124,7 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+         final TickRegionData data = region.getData();
+         // post-region merge/split regioninfo update
+         data.getRegionStats().updateFrom(data.getOrCreateRegionizedData(data.world.worldRegionData));
++        io.canvasmc.canvas.profiler.RegionHooks.created(region); // Canvas - amethyst profiler
+     }
+ 
+     @Override
+@@ -142,6 +143,7 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+             ticket.callback().run();
+         });
+         // Canvas end - region threading
++        io.canvasmc.canvas.profiler.RegionHooks.destroyed(region); // Canvas - amethyst profiler
+     }
+ 
+     @Override
+@@ -150,6 +152,7 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+ 
+         data.tickHandle.checkInitialSchedule();
+         scheduler.scheduleRegion(data.tickHandle);
++        io.canvasmc.canvas.profiler.RegionHooks.active(region); // Canvas - amethyst profiler
+     }
+ 
+     @Override
+@@ -159,18 +162,19 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+         scheduler.descheduleRegion(data.tickHandle);
+         // old handle cannot be scheduled anymore, copy to a new handle
+         data.tickHandle = data.tickHandle.copy();
++        io.canvasmc.canvas.profiler.RegionHooks.inactive(region); // Canvas - amethyst profiler
+     }
+ 
+     @Override
+     public void preMerge(final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> from,
+                          final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> into) {
+-
++        io.canvasmc.canvas.profiler.RegionHooks.merged(from, into); // Canvas - amethyst profiler
+     }
+ 
+     @Override
+     public void preSplit(final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> from,
+                          final java.util.List<ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData>> into) {
+-
++        io.canvasmc.canvas.profiler.RegionHooks.split(from, into); // Canvas - amethyst profiler
+     }
+ 
+     public static final class TickRegionSectionData implements ThreadedRegionizer.ThreadedRegionSectionData {}
+diff --git a/net/minecraft/commands/Commands.java b/net/minecraft/commands/Commands.java
+index 40739b098755a7d43de1ec4434ba3b29cb8fab8e..daa17c221b44eaba8ca91ce4e566bbc894c87064 100644
+--- a/net/minecraft/commands/Commands.java
++++ b/net/minecraft/commands/Commands.java
+@@ -289,6 +289,7 @@ public class Commands {
+         }
+ 
+         io.canvasmc.canvas.commands.CanvasCommands.INSTANCE.build(dispatcher, context); // Canvas - Rebrand - register commands
++        io.canvasmc.canvas.profiler.ProfilerCommand.register(dispatcher); // Canvas - amethyst profiler
+         if (commandSelection.includeIntegrated) {
+             PublishCommand.register(dispatcher);
+             UnpublishCommand.register(dispatcher);
+diff --git a/net/minecraft/server/Bootstrap.java b/net/minecraft/server/Bootstrap.java
+index eebe15316088f7d32595cc7c235c89a6812b5641..1d7b61848df8b94060d97857d47b7ae5c9c987dd 100644
+--- a/net/minecraft/server/Bootstrap.java
++++ b/net/minecraft/server/Bootstrap.java
+@@ -46,6 +46,7 @@ public class Bootstrap {
+             isBootstrapped = true;
+             Instant start = Instant.now();
+             SystemReport.setVersionDetails(SharedConstants.getCurrentVersion().name(), SharedConstants.getCurrentVersion().id(), "MC_DEBUG_");
++            io.canvasmc.amethyst.PlatformImplementation.set(new io.canvasmc.canvas.profiler.CanvasPlatform()); // Canvas - amethyst profiler
+             io.papermc.paper.plugin.entrypoint.LaunchEntryPointHandler.enterBootstrappers(); // Paper - Entrypoint for bootstrapping
+             if (BuiltInRegistries.REGISTRY.keySet().isEmpty()) {
+                 throw new IllegalStateException("Unable to load registries");
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 46a4174223ce963f56c8629e7a448ea12274add6..c09b664ceff34fdbf044b2ece7f7f967bd8266c9 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1284,6 +1284,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+             this.server.spark.enableBeforePlugins(); // Paper - spark
+             // Folia start - region threading
+             if (true) {
++                io.canvasmc.canvas.profiler.ProfilerLifecycle.recover(); // Canvas - amethyst profiler
+                 io.papermc.paper.threadedregions.RegionizedServer.getInstance().init(); // Folia - region threading - only after loading worlds
+                 final long actualDoneTimeMs = System.currentTimeMillis() - org.bukkit.craftbukkit.Main.BOOT_TIME.toEpochMilli(); // Paper - Improve startup message
+                 LOGGER.info("Done ({})! For help, type \"help\"", String.format(java.util.Locale.ROOT, "%.3fs", actualDoneTimeMs / 1000.00D)); // Paper - Improve startup message
