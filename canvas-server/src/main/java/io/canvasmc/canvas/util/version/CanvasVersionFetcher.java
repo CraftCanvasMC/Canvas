@@ -1,6 +1,7 @@
 package io.canvasmc.canvas.util.version;
 
 import com.destroystokyo.paper.util.VersionFetcher;
+import io.canvasmc.amethyst.environment.HostProbe;
 import io.canvasmc.canvas.ClientV2;
 import io.canvasmc.canvas.GlobalConfiguration;
 import io.canvasmc.canvas.util.Util;
@@ -45,6 +46,8 @@ public class CanvasVersionFetcher implements VersionFetcher {
     private static final TextColor LIST = TextColor.color(122, 32, 10);
 
     private static final AtomicBoolean USE_CACHE = new AtomicBoolean(true);
+
+    private static final String CPU_NAME = HostProbe.cpuModel();
 
     @Override
     public long getCacheTime() {
@@ -195,7 +198,7 @@ public class CanvasVersionFetcher implements VersionFetcher {
         }
 
         builder.append(text("CPU ", PRIMARY));
-        builder.append(text(SystemInfoFactory.create().getHardware().getProcessor().getProcessorIdentifier().getName(), SECONDARY));
+        builder.append(text(CPU_NAME, SECONDARY));
         builder.append(text(" (", PRIMARY));
         builder.append(text(Runtime.getRuntime().availableProcessors(), INFORMATION));
         builder.append(text(")", PRIMARY));
