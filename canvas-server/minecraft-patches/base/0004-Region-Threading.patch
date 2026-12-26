@@ -3363,10 +3363,10 @@ index 0000000000000000000000000000000000000000..9ad8dfa3dba691b702575ea3330c5af6
 +import org.jspecify.annotations.NullMarked;
 diff --git a/io/canvasmc/canvas/threadedregions/ticket/SaveAllTicket.java b/io/canvasmc/canvas/threadedregions/ticket/SaveAllTicket.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..a463e62263c8eebfa447e4abf7019811080609b1
+index 0000000000000000000000000000000000000000..217449b61a8a43225eb08919ba2096c15a6c7f91
 --- /dev/null
 +++ b/io/canvasmc/canvas/threadedregions/ticket/SaveAllTicket.java
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,22 @@
 +package io.canvasmc.canvas.threadedregions.ticket;
 +
 +import java.util.function.Consumer;
@@ -3375,7 +3375,8 @@ index 0000000000000000000000000000000000000000..a463e62263c8eebfa447e4abf7019811
 + * Represents a ticket for the {@code save-all} command trigger, propagated in
 + * {@link io.papermc.paper.threadedregions.TickRegions.TickRegionData#canvas$saveAllTicket}, at the start of each region
 + * tick this ticket is consumed and upon consumption the chunks and players in the region in question will be saved and
-+ * optionally flushed depending on the {@link SaveAllTicket#flush() argument}
++ * optionally flushed depending on the {@link SaveAllTicket#flush() argument}, or flushed manually as to not flush for
++ * every region
 + *
 + * @param callback
 + *     the callback on completion of the save
@@ -17807,10 +17808,10 @@ index 23ca30c48d47882137e11eda740855590773a8be..5a6739def9b4a20850c2614048193775
      }
  }
 diff --git a/net/minecraft/server/commands/SaveAllCommand.java b/net/minecraft/server/commands/SaveAllCommand.java
-index d72669b9c0e189d55c647a6ddecf248e18fec378..6d3e4f06bcfa0730c96fb424e7275ccbbd873fb6 100644
+index d72669b9c0e189d55c647a6ddecf248e18fec378..11c0500096fbbdad3906963bf54413b185b04289 100644
 --- a/net/minecraft/server/commands/SaveAllCommand.java
 +++ b/net/minecraft/server/commands/SaveAllCommand.java
-@@ -25,12 +25,109 @@ public class SaveAllCommand {
+@@ -25,12 +25,161 @@ public class SaveAllCommand {
      private static int saveAll(final CommandSourceStack source, final boolean flush) throws CommandSyntaxException {
          source.sendSuccess(() -> Component.translatable("commands.save.saving"), false);
          MinecraftServer server = source.getServer();
@@ -17820,13 +17821,21 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..6d3e4f06bcfa0730c96fb424e7275ccb
 -        }
 -
 -        source.sendSuccess(() -> Component.translatable("commands.save.success"), true);
-+        saveAllAsync(source, server, flush); // Canvas - region threading
++        saveAllAsync(source, server, null, flush); // Canvas - region threading
          return Command.SINGLE_SUCCESS;
      }
 +    // Canvas start - region threading
 +
-+    public static void saveAllAsync(final CommandSourceStack source, final MinecraftServer server, final boolean flush) {
++    public static void saveAllAsync(
++        final CommandSourceStack source,
++        final MinecraftServer server,
++        final net.minecraft.server.level.@org.jspecify.annotations.Nullable ServerLevel only,
++        final boolean flush
++    ) {
 +        final io.papermc.paper.threadedregions.RegionizedServer regionizedServer = io.papermc.paper.threadedregions.RegionizedServer.getInstance();
++        final java.util.List<net.minecraft.server.level.ServerLevel> worlds = only == null
++            ? regionizedServer.worlds
++            : java.util.List.of(only);
 +
 +        regionizedServer.scheduleToOrExecute(() -> {
 +
@@ -17837,7 +17846,7 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..6d3e4f06bcfa0730c96fb424e7275ccb
 +
 +            regionizedServer.autosaveSafeGlobalData(true, true);
 +
-+            for (final net.minecraft.server.level.ServerLevel world : regionizedServer.worlds) {
++            for (final net.minecraft.server.level.ServerLevel world : worlds) {
 +                regionizedServer.autosaveSafeWorldData(true, true, world);
 +
 +                final net.minecraft.world.level.dimension.end.EnderDragonFight dragonFight = world.getDragonFight();
@@ -17874,6 +17883,7 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..6d3e4f06bcfa0730c96fb424e7275ccb
 +                        MinecraftServer.LOGGER.info("Saved {} regions in {}s", total.get(), String.format("%.2f", (now - startTime) / 1.0E9));
 +                    }
 +
++                    boolean last = false;
 +                    if (count.get() <= 0) {
 +
 +                        // copied from MinecraftServer#warnOnLowDiskSpace, this is run after saving is done
@@ -17881,13 +17891,51 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..6d3e4f06bcfa0730c96fb424e7275ccb
 +                            server.sendLowDiskSpaceWarning();
 +                        }
 +
-+                        // now we have warned, so we can send success
++                        last = true;
++                    }
++
++                    if (last && flush) {
++                        source.sendSuccess(
++                            () -> net.minecraft.network.chat.Component.literal("Beginning flush for all worlds"),
++                            true
++                        );
++
++                        io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> {
++
++                            // for each world, try flush, if it fails, mark failure
++                            boolean failed = false;
++                            for (final net.minecraft.server.level.ServerLevel level : worlds) {
++                                ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.flush(level);
++                                try {
++                                    ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.flushRegionStorages(level);
++                                } catch (final java.io.IOException ioe) {
++                                    net.minecraft.server.MinecraftServer.LOGGER.error(
++                                        "Exception when flushing regions in world '{}'",
++                                        ca.spottedleaf.moonrise.common.util.WorldUtil.getWorldName(level),
++                                        ioe
++                                    );
++                                    failed = true;
++                                }
++                            }
++
++                            // finished now, send final response
++                            if (failed) {
++                                source.sendFailure(Component.literal("Failed to flush worlds, check console for details"));
++                            }
++                            else {
++                                source.sendSuccess(() -> Component.translatable("commands.save.success"), true);
++                            }
++                        });
++                    }
++
++                    if (last && !flush) {
++                        // we arent flushing, and this is the last one, so we just send success
 +                        source.sendSuccess(() -> Component.translatable("commands.save.success"), true);
 +                    }
 +                }
 +            };
 +
-+            for (final net.minecraft.server.level.ServerLevel level : server.getAllLevels()) {
++            for (final net.minecraft.server.level.ServerLevel level : worlds) {
 +                level.regioniser.computeForAllRegions((region) -> {
 +
 +                    // if has no alive sections, this region is basically dead
@@ -17897,7 +17945,11 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..6d3e4f06bcfa0730c96fb424e7275ccb
 +                    //       we can assume the region data is safe and won't change
 +                    //       while we are iterating over regions in this world
 +
-+                    if (region.hasNoAliveSections() || region.isDead()) {
++                    if (
++                        (region.hasNoAliveSections() || region.isDead())
++                        // maybe another save happening??
++                        || region.getData().canvas$saveAllTicket.isPresent()
++                    ) {
 +                        return;
 +                    }
 +
@@ -17907,10 +17959,11 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..6d3e4f06bcfa0730c96fb424e7275ccb
 +
 +                    // propagate the ticket
 +                    region.getData().canvas$saveAllTicket.propagate(
++                        // we flush manually in the callback, so pass false to per-region flush
 +                        new io.canvasmc.canvas.threadedregions.ticket.SaveAllTicket(callback, (Throwable thrown) -> {
 +                            source.sendFailure(Component.literal(ERROR_FAILED.create().getMessage()));
 +                            MinecraftServer.LOGGER.error(ERROR_FAILED.create().getMessage(), thrown);
-+                        }, flush)
++                        }, false)
 +                    );
 +                });
 +            }
@@ -20532,10 +20585,10 @@ index 81d21b23932fb7b4887cfcc16381d348385a3bf8..5baf9488a1ae78081dfe2c5494abe6bb
      }
  }
 diff --git a/net/minecraft/server/jsonrpc/internalapi/MinecraftServerStateServiceImpl.java b/net/minecraft/server/jsonrpc/internalapi/MinecraftServerStateServiceImpl.java
-index be6db3be2353a97d66c1cafc4e98032610220d28..f84eb028a1867b278b711c0145982288f9590257 100644
+index be6db3be2353a97d66c1cafc4e98032610220d28..33a37d32e5200738b312656811a55fc943cf9666 100644
 --- a/net/minecraft/server/jsonrpc/internalapi/MinecraftServerStateServiceImpl.java
 +++ b/net/minecraft/server/jsonrpc/internalapi/MinecraftServerStateServiceImpl.java
-@@ -34,7 +34,16 @@ public class MinecraftServerStateServiceImpl implements MinecraftServerStateServ
+@@ -34,7 +34,17 @@ public class MinecraftServerStateServiceImpl implements MinecraftServerStateServ
      @Override
      public boolean saveEverything(final boolean suppressLogs, final boolean flush, final boolean force, final ClientInfo clientInfo) {
          this.jsonrpcLogger.log(clientInfo, "Save everything. SuppressLogs: {}, flush: {}, force: {}", suppressLogs, flush, force);
@@ -20544,6 +20597,7 @@ index be6db3be2353a97d66c1cafc4e98032610220d28..f84eb028a1867b278b711c0145982288
 +        net.minecraft.server.commands.SaveAllCommand.saveAllAsync(
 +            MinecraftServer.getServer().createCommandSourceStack(),
 +            MinecraftServer.getServer(),
++            null,
 +            flush
 +        );
 +        // just assume success, the trigger is run on multiple different thread contexts
