@@ -1,0 +1,178 @@
+--- a/net/minecraft/world/entity/ai/behavior/PoiCompetitorScan.java
++++ b/net/minecraft/world/entity/ai/behavior/PoiCompetitorScan.java
+@@ -1,7 +_,6 @@
+ package net.minecraft.world.entity.ai.behavior;
+ 
+ import java.util.List;
+-import java.util.Optional;
+ import net.minecraft.core.GlobalPos;
+ import net.minecraft.core.Holder;
+ import net.minecraft.world.entity.LivingEntity;
+@@ -12,9 +_,16 @@
+ import net.minecraft.world.entity.npc.villager.VillagerProfession;
+ 
+ public class PoiCompetitorScan {
+-    public static BehaviorControl<Villager> create() {
+-        return BehaviorBuilder.create(
+-            i -> i.group(i.present(MemoryModuleType.JOB_SITE), i.present(MemoryModuleType.NEAREST_LIVING_ENTITIES))
++    // Canvas start - recheck nearby entities when the list changes
++    public sealed interface ReadKey permits PoiRead, InteractWithDoor.DoorRead, YieldJobSite.SiteRead {}
++
++    private static final class PoiRead implements ReadKey {}
++
++    private static final ReadKey READ = new PoiRead();
++
++    private static final java.util.function.Supplier<OneShot<Villager>> CANVAS_FACTORY = BehaviorBuilder.canvas$recipe(
++            i -> i.group(i.present(MemoryModuleType.JOB_SITE), i.canvas$nearby(READ))
++    // Canvas end - recheck nearby entities when the list changes
+                 .apply(
+                     i,
+                     (jobSite, nearestEntities) -> (level, body, timestamp) -> {
+@@ -32,33 +_,113 @@
+                                 // in which the "winning" villager would maintain MemoryModuleType.JOB_SITE while all others
+                                 // would lose said memory module type by passing each "current winner" and incoming next
+                                 // villager to #selectWinner.
+-                                poiType -> {
+-                                    final List<LivingEntity> livingEntities = i.get(nearestEntities);
+-
+-                                    Villager winner = body;
+-                                    for (final LivingEntity other : livingEntities) {
+-                                        if (other == body) {
+-                                            continue;
+-                                        }
+-                                        if (!(other instanceof final Villager otherVillager)) {
+-                                            continue;
+-                                        }
+-                                        if (!other.isAlive()) {
+-                                            continue;
+-                                        }
+-                                        if (!competesForSameJobsite(pos, poiType, otherVillager)) {
+-                                            continue;
+-                                        }
+-                                        winner = selectWinner(winner, otherVillager);
+-                                    }
+-                                }
++                                poiType -> compete(body, pos, poiType, i.get(nearestEntities)) // Canvas - recheck nearby entities when the list changes
+                                 // Paper end - Improve performance of PoiCompetitorScan by unrolling stream
+                             );
+                         return true;
+                     }
+                 )
+         );
+-    }
++
++    // Canvas start - recheck nearby entities when the list changes
++    public static BehaviorControl<Villager> create() {
++        return CANVAS_FACTORY.get();
++    }
++
++    private static void compete(final Villager body, final GlobalPos pos, final Holder<PoiType> poiType,
++                                final List<LivingEntity> livingEntities) {
++        // The caller already checked the region and POI. Only remember that nobody else claimed it.
++        // If we find a claimant, a dead villager or a custom getter, check again next time.
++        final Roster roster = body.getClass() == Villager.class && pos.pos() != null && pos.pos().getClass() == net.minecraft.core.BlockPos.class
++            ? body.getBrain().canvas$competingRoster(livingEntities) : null;
++        final Object version = roster == null ? null : net.minecraft.world.entity.ai.Brain.canvas$jobChange();
++        if (roster != null && roster.noClaim == pos && roster.version == version) return;
++
++        boolean proveEmpty = roster != null;
++        Villager winner = body;
++        for (final LivingEntity other : livingEntities) {
++            if (other == body) {
++                proveEmpty = false;
++                continue;
++            }
++            if (!(other instanceof final Villager otherVillager)) continue;
++            if (!other.isAlive()) {
++                proveEmpty = false;
++                continue;
++            }
++            if (proveEmpty) {
++                if (other.getClass() == Villager.class && otherVillager.canvas$ordinaryHealthRead()
++                        && otherVillager.getBrain().canvas$excludesJobSite(pos)) continue;
++                proveEmpty = false;
++            }
++            if (competesForSameJobsite(pos, poiType, otherVillager)) {
++                winner = selectWinner(winner, otherVillager);
++            }
++        }
++        if (proveEmpty && roster != null) {
++            roster.noClaim = pos;
++            roster.version = version;
++        }
++    }
++
++    // Compare the actual entities. Network IDs can change or get reused.
++    // Keep this snapshot weak so removed entities can be collected.
++    public static final class Roster {
++        // While the list is private we only need the indices.
++        private final Object[] order;
++        private static final Object[] PRIVATE = {};
++        private int first = -1;
++        private int last;
++        private @org.jspecify.annotations.Nullable GlobalPos noClaim;
++        private @org.jspecify.annotations.Nullable Object version;
++
++        public Roster(final it.unimi.dsi.fastutil.objects.ObjectArrayList<?> source) {
++            this.order = source.toArray();
++        }
++
++        public Roster(final it.unimi.dsi.fastutil.objects.ObjectArrayList<?> source, final boolean privateList) {
++            if (privateList) {
++                this.order = PRIVATE;
++                this.measure(source.elements(), source.size());
++            } else {
++                this.order = source.toArray();
++            }
++        }
++
++        public boolean matches(final it.unimi.dsi.fastutil.objects.ObjectArrayList<?> source, final int start) {
++            // The predicate may have exposed the list. Indices alone can't tell us if it changed.
++            if (this.order == PRIVATE) return false;
++            if (this.order.length != source.size()) return false;
++            final Object[] current = source.elements();
++            for (int i = start; i < this.order.length; ++i) {
++                if (this.order[i] != current[i]) return false;
++            }
++            return true;
++        }
++
++        private static boolean ordinary(final Object entity) {
++            return entity != null && entity.getClass() == Villager.class
++                && ((Villager)entity).getType() == net.minecraft.world.entity.EntityTypes.VILLAGER;
++        }
++
++        private void measure(final Object[] entries, final int length) {
++            int lo = 0, hi = length - 1;
++            while (lo <= hi && ordinary(entries[lo])) ++lo;
++            while (lo <= hi && ordinary(entries[hi])) --hi;
++            this.last = hi;
++            this.first = lo;
++        }
++
++        public int firstOther() {
++            if (this.first < 0) this.measure(this.order, this.order.length);
++            return this.first;
++        }
++
++        public boolean lastOther(final int index) {
++            return this.first >= 0 && index == this.last;
++        }
++    }
++    // Canvas end - recheck nearby entities when the list changes
+ 
+     private static Villager selectWinner(final Villager first, final Villager second) {
+         Villager winner;
+@@ -76,8 +_,10 @@
+     }
+ 
+     private static boolean competesForSameJobsite(final GlobalPos pos, final Holder<PoiType> poiType, final Villager nearbyVillager) {
+-        Optional<GlobalPos> jobSite = nearbyVillager.getBrain().getMemory(MemoryModuleType.JOB_SITE);
+-        return jobSite.isPresent() && pos.equals(jobSite.get()) && hasMatchingProfession(poiType, nearbyVillager.getVillagerData().profession());
++        // Canvas start - recheck nearby entities when the list changes
++        return nearbyVillager.getBrain().canvas$matchesJobSite(pos)
++            && hasMatchingProfession(poiType, nearbyVillager.getVillagerData().profession());
++        // Canvas end - recheck nearby entities when the list changes
+     }
+ 
+     private static boolean hasMatchingProfession(final Holder<PoiType> poiType, final Holder<VillagerProfession> profession) {

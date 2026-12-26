@@ -1,13 +1,103 @@
 --- a/net/minecraft/world/entity/ai/behavior/GateBehavior.java
 +++ b/net/minecraft/world/entity/ai/behavior/GateBehavior.java
-@@ -85,7 +_,17 @@
+@@ -22,6 +_,41 @@
+     private final ShufflingList<BehaviorControl<? super E>> behaviors = new ShufflingList<>();
+     private Behavior.Status status = Behavior.Status.STOPPED;
+ 
++    // Canvas start - keep gate shuffle order
++    // null uses the full loop, this means no running child and ENTERING means we're inside a callback.
++    // Otherwise this is the only child that can be running.
++    private static final Object ENTERING = new Object();
++    private @org.jspecify.annotations.Nullable Object canvas$sole;
++
++    final void canvas$dedicate(final VillagerGoalPackages.Dedicated key) {
++        if (!VillagerGoalPackages.canvas$isDedicated(key) || this.getClass() != RunOne.class || this.runningPolicy != RunningPolicy.RUN_ONE
++                || !this.exitErasedMemories.isEmpty()) return;
++        for (final ShufflingList.WeightedEntry<BehaviorControl<? super E>> slot : this.behaviors.entries) {
++            final BehaviorControl<? super E> child = slot.getData();
++            final Class<?> type = child.getClass();
++            if (!(child instanceof OneShot<?>) && type != DoNothing.class && type != JumpOnBed.class && type != WorkAtPoi.class
++                    && type != WorkAtComposter.class && type != UseBonemeal.class && type != HarvestFarmland.class) return;
++            if (child.getStatus() != Behavior.Status.STOPPED) return;
++        }
++        this.canvas$sole = this;
++    }
++
++    private void canvas$choose(final ServerLevel level, final E body, final long timestamp) {
++        for (final ShufflingList.WeightedEntry<BehaviorControl<? super E>> entry : this.behaviors.entries) {
++            final BehaviorControl<? super E> child = entry.getData();
++            if (child.getStatus() == Behavior.Status.STOPPED && child.tryStart(level, body, timestamp)) {
++                // A nested call can change which child is running. Use the normal iterator if tick or stop can call back.
++                if (this.canvas$sole == ENTERING) {
++                    this.canvas$sole = child instanceof OneShot<?> || child.getClass() == DoNothing.class ? child : null;
++                }
++                return;
++            }
++        }
++        if (this.canvas$sole == ENTERING) this.canvas$sole = this;
++    }
++    // Canvas end - keep gate shuffle order
++
++
+     public GateBehavior(
+         final Map<MemoryModuleType<?>, MemoryStatus> entryCondition,
+         final Set<MemoryModuleType<?>> exitErasedMemories,
+@@ -66,10 +_,16 @@
+ 
+     @Override
+     public final boolean tryStart(final ServerLevel level, final E body, final long timestamp) {
++        // Canvas start - keep gate shuffle order
++        if (this.canvas$sole == ENTERING) this.canvas$sole = null;
+         if (this.hasRequiredMemories(body)) {
++            final boolean dedicated = this.canvas$sole == this;
++            this.canvas$sole = dedicated ? ENTERING : null;
+             this.status = Behavior.Status.RUNNING;
+             this.orderPolicy.apply(this.behaviors);
+-            this.runningPolicy.apply(this.behaviors, level, body, timestamp); // Paper - Perf: Remove streams from hot code
++            if (dedicated) this.canvas$choose(level, body, timestamp);
++            else this.runningPolicy.apply(this.behaviors, level, body, timestamp);
++        // Canvas end - keep gate shuffle order
+             return true;
+         } else {
+             return false;
+@@ -78,23 +_,59 @@
+ 
+     @Override
+     public final void tickOrStop(final ServerLevel level, final E body, final long timestamp) {
++        // Canvas start - keep gate shuffle order
++        final Object child = this.canvas$sole;
++        if (child == ENTERING) {
++            this.canvas$sole = null;
++        } else if (child != null) {
++            // Neither tick can call back into the gate and there's no exit memory to clear.
++            if (child != this) {
++                @SuppressWarnings("unchecked")
++                final BehaviorControl<? super E> control = (BehaviorControl<? super E>)child;
++                control.tickOrStop(level, body, timestamp);
++                if (control.getStatus() == Behavior.Status.RUNNING) return;
++            }
++            this.canvas$sole = this;
++            this.status = Behavior.Status.STOPPED;
++            return;
++        }
+         // Paper start - Perf: Remove streams from hot code
+-        for (final BehaviorControl<? super E> behavior : this.behaviors) {
++        // Keep the iterator so a nested shuffle still trips its modification check.
++        for (final ShufflingList.WeightedEntry<BehaviorControl<? super E>> entry : this.behaviors.entries) {
++            final BehaviorControl<? super E> behavior = entry.getData();
++        // Canvas end - keep gate shuffle order
+             if (behavior.getStatus() == Behavior.Status.RUNNING) {
+                 behavior.tickOrStop(level, body, timestamp);
              }
          }
          // Paper end - Perf: Remove streams from hot code
 -        if (this.behaviors.stream().noneMatch(behavior -> behavior.getStatus() == Behavior.Status.RUNNING)) {
 +        // Canvas start - remove streams
 +        boolean hasRunningTask = false;
-+        for (final BehaviorControl<? super E> behavior : this.behaviors) {
++        // Canvas start - keep gate shuffle order
++        for (final ShufflingList.WeightedEntry<BehaviorControl<? super E>> entry : this.behaviors.entries) {
++            final BehaviorControl<? super E> behavior = entry.getData();
++        // Canvas end - keep gate shuffle order
 +            if (behavior.getStatus() == Behavior.Status.RUNNING) {
 +                hasRunningTask = true;
 +                break;
@@ -19,3 +109,54 @@
              this.doStop(level, body, timestamp);
          }
      }
+ 
+     @Override
+     public final void doStop(final ServerLevel level, final E body, final long timestamp) {
++        // Canvas start - keep gate shuffle order
++        if (this.canvas$sole != null) this.canvas$sole = this.canvas$sole == ENTERING ? null : this;
+         this.status = Behavior.Status.STOPPED;
+         // Paper start - Perf: Remove streams from hot code
+-        for (final BehaviorControl<? super E> behavior : this.behaviors) {
++        for (final ShufflingList.WeightedEntry<BehaviorControl<? super E>> entry : this.behaviors.entries) {
++            final BehaviorControl<? super E> behavior = entry.getData();
++        // Canvas end - keep gate shuffle order
+             if (behavior.getStatus() == Behavior.Status.RUNNING) {
+                 behavior.doStop(level, body, timestamp);
+             }
+@@ -137,6 +_,18 @@
+             public <E extends LivingEntity> void apply(
+                 final ShufflingList<BehaviorControl<? super E>> behaviors, final ServerLevel level, final E body, final long timestamp
+             ) {
++                // Canvas start - keep gate shuffle order
++                // The wrapper only calls getData(). Keep the backing iterator so nested shuffles still fail fast.
++                if (behaviors != null && behaviors.getClass() == ShufflingList.class) {
++                    for (final ShufflingList.WeightedEntry<BehaviorControl<? super E>> entry : behaviors.entries) {
++                        final BehaviorControl<? super E> behavior = entry.getData();
++                        if (behavior.getStatus() == Behavior.Status.STOPPED && behavior.tryStart(level, body, timestamp)) {
++                            break;
++                        }
++                    }
++                    return;
++                }
++                // Canvas end - keep gate shuffle order
+                 for (final BehaviorControl<? super E> behavior : behaviors) {
+                     if (behavior.getStatus() == Behavior.Status.STOPPED && behavior.tryStart(level, body, timestamp)) {
+                         break;
+@@ -151,6 +_,17 @@
+             public <E extends LivingEntity> void apply(
+                 final ShufflingList<BehaviorControl<? super E>> behaviors, final ServerLevel level, final E body, final long timestamp
+             ) {
++                // Canvas start - keep gate shuffle order
++                if (behaviors != null && behaviors.getClass() == ShufflingList.class) {
++                    for (final ShufflingList.WeightedEntry<BehaviorControl<? super E>> entry : behaviors.entries) {
++                        final BehaviorControl<? super E> behavior = entry.getData();
++                        if (behavior.getStatus() == Behavior.Status.STOPPED) {
++                            behavior.tryStart(level, body, timestamp);
++                        }
++                    }
++                    return;
++                }
++                // Canvas end - keep gate shuffle order
+                 for (final BehaviorControl<? super E> behavior : behaviors) {
+                     if (behavior.getStatus() == Behavior.Status.STOPPED) {
+                         behavior.tryStart(level, body, timestamp);

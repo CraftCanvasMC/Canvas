@@ -1,15 +1,305 @@
 --- a/net/minecraft/world/entity/ai/sensing/NearestLivingEntitySensor.java
 +++ b/net/minecraft/world/entity/ai/sensing/NearestLivingEntitySensor.java
-@@ -17,8 +_,10 @@
+@@ -13,15 +_,299 @@
+ import net.minecraft.world.phys.AABB;
+ 
+ public class NearestLivingEntitySensor<T extends LivingEntity> extends Sensor<T> {
++    // Canvas start - recheck nearby entities when the list changes
++    // Reuse the size estimate. Someone may still have the last list from brain memory.
++    private static final int MAX_VILLAGER_NEIGHBORS = 4096;
++
++    // Once we hand out the list, someone can keep it and edit it later through elements() or a sublist.
++    public static final class Exposure {
++        private volatile boolean escaped;
++
++        private Exposure() {}
++
++        public void publish() {
++            this.escaped = true;
++        }
++
++        public boolean privateList() {
++            return !this.escaped;
++        }
++    }
++    private int nextCapacity;
++    // Save indices so we don't keep entities alive.
++    private short @org.jspecify.annotations.Nullable [] previousOrder;
++    // Canvas end - recheck nearby entities when the list changes
++
+     @Override
      protected void doTick(final ServerLevel level, final T body) {
          double followRange = body.getAttributeValue(Attributes.FOLLOW_RANGE);
          AABB boundingBox = body.getBoundingBox().inflate(followRange, followRange, followRange);
 -        List<LivingEntity> livingEntities = level.getEntitiesOfClass(LivingEntity.class, boundingBox, mob -> mob != body && mob.isAlive());
 -        livingEntities.sort(Comparator.comparingDouble(body::distanceToSqr));
 +        // Canvas start - faster sorting
-+        it.unimi.dsi.fastutil.objects.ObjectArrayList<LivingEntity> livingEntities = (it.unimi.dsi.fastutil.objects.ObjectArrayList<LivingEntity>) level.getEntitiesOfClass(LivingEntity.class, boundingBox, mob -> mob != body && mob.isAlive());
-+        livingEntities.unstableSort(Comparator.comparingDouble(body::distanceToSqr));
++    // Canvas start - recheck nearby entities when the list changes
++        final java.util.function.Predicate<LivingEntity> alive = body.getClass() == net.minecraft.world.entity.npc.villager.Villager.class && level.getClass() == ServerLevel.class
++            ? new NearbyVillagerTest((net.minecraft.world.entity.npc.villager.Villager)body) : mob -> mob != body && mob.isAlive();
++        final it.unimi.dsi.fastutil.objects.ObjectArrayList<LivingEntity> livingEntities;
++        final int estimate = this.nextCapacity;
++        boolean local = false;
++        if (estimate != 0 && level.getClass() == ServerLevel.class) {
++            livingEntities = new it.unimi.dsi.fastutil.objects.ObjectArrayList<>(estimate);
++            final ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup source = level.moonrise$getEntityLookup();
++            source.getEntities(LivingEntity.class, null, boundingBox, livingEntities, alive);
++            local = source.getClass() == ca.spottedleaf.moonrise.patches.chunk_system.level.entity.server.ServerEntityLookup.class;
++        } else {
++            livingEntities = (it.unimi.dsi.fastutil.objects.ObjectArrayList<LivingEntity>)level.getEntitiesOfClass(LivingEntity.class, boundingBox, alive);
++        }
++        if (level.getClass() == ServerLevel.class && livingEntities.getClass() == it.unimi.dsi.fastutil.objects.ObjectArrayList.class) {
++            final int bound = body.getClass() == net.minecraft.world.entity.npc.villager.Villager.class ? MAX_VILLAGER_NEIGHBORS : 1024;
++            final int count = Math.min(bound, livingEntities.size());
++            this.nextCapacity = count < 32 ? 0 : Math.min(bound, count + Math.min(16, count >>> 3));
++        }
++        this.finishOrder(body, boundingBox, livingEntities, alive);
 +        // Canvas end - faster sorting
          Brain<?> brain = body.getBrain();
++        Exposure exposure = null;
++        if (local && livingEntities.size() >= 32 && body.getClass() == net.minecraft.world.entity.npc.villager.Villager.class && brain.getClass() == Brain.class) {
++            exposure = new Exposure();
++            brain.canvas$track(exposure);
++        }
          brain.setMemory(MemoryModuleType.NEAREST_LIVING_ENTITIES, livingEntities);
-         brain.setMemory(MemoryModuleType.NEAREST_VISIBLE_LIVING_ENTITIES, new NearestVisibleLivingEntities(level, body, livingEntities));
+-        brain.setMemory(MemoryModuleType.NEAREST_VISIBLE_LIVING_ENTITIES, new NearestVisibleLivingEntities(level, body, livingEntities));
++        final NearestVisibleLivingEntities visible = new NearestVisibleLivingEntities(level, body, livingEntities);
++        if (exposure != null) visible.canvas$track(exposure);
++        brain.setMemory(MemoryModuleType.NEAREST_VISIBLE_LIVING_ENTITIES, visible);
++    }
++
++    // The section lookup can skip this exact predicate since it only excludes the villager itself from live results.
++    public static final class NearbyVillagerTest implements java.util.function.Predicate<LivingEntity> {
++        public final net.minecraft.world.entity.npc.villager.Villager body;
++
++        private NearbyVillagerTest(final net.minecraft.world.entity.npc.villager.Villager body) {
++            this.body = body;
++        }
++
++        private OrderProof runs;
++
++        public void record(final ca.spottedleaf.moonrise.patches.chunk_system.level.entity.ChunkEntitySlices.LivingSection section, final int start, final int end) {
++            if (end > MAX_VILLAGER_NEIGHBORS) return;
++            if (this.runs == null) this.runs = new OrderProof();
++            this.runs.add(section, start, end);
++        }
++
++        @Override
++        public boolean test(final LivingEntity entity) {
++            return entity != this.body && entity.isAlive();
++        }
++    }
++
++    private static boolean canRank(final LivingEntity other) {
++        if (other == null) return false;
++        final Class<?> type = other.getClass();
++        if ((type != net.minecraft.world.entity.npc.villager.Villager.class && type != net.minecraft.server.level.ServerPlayer.class
++                && type != net.minecraft.world.entity.animal.golem.IronGolem.class
++                && type != net.minecraft.world.entity.monster.zombie.Zombie.class
++                && type != net.minecraft.world.entity.animal.cow.Cow.class
++                && type != net.minecraft.world.entity.animal.sheep.Sheep.class)
++                || !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(other)) return false;
++        return true;
++    }
++
++    private OrderProof previousScan;
++
++    private void finishOrder(final LivingEntity body, final AABB bounds, final it.unimi.dsi.fastutil.objects.ObjectArrayList<LivingEntity> nearby,
++                             final java.util.function.Predicate<LivingEntity> alive) {
++        final OrderProof current = alive instanceof NearbyVillagerTest test ? test.runs : null;
++        final boolean proven = current != null && current.freeze((net.minecraft.world.entity.npc.villager.Villager)body, bounds, nearby, this.previousScan);
++        if (proven && this.previousOrder != null && this.previousOrder[0] == nearby.size()
++                && current.sameInputs(this.previousScan)) {
++            Distances.forSize(nearby.size()).apply(nearby.elements(), nearby.size(), this.previousOrder);
++            return;
++        }
++        this.previousScan = null;
++        if (this.sortNeighbors(body, nearby)) {
++            if (proven && this.previousOrder != null) this.previousScan = current;
++            return;
++        }
++        this.previousOrder = null;
++        nearby.unstableSort(Comparator.comparingDouble(body::distanceToSqr));
++    }
++
++    // Reuse the order only if the section stamps, bounds and excluded villager still match.
++    // Check positions individually for entries the sections didn't cover.
++    private static final class OrderProof {
++        private int runs, covered;
++        private Object[] sections = new Object[8];
++        private int[] spans = new int[8];
++        private java.lang.ref.WeakReference<net.minecraft.world.entity.npc.villager.Villager> actor;
++        private net.minecraft.world.phys.Vec3 origin;
++        private AABB bounds;
++        private net.minecraft.world.phys.Vec3[] gaps;
++
++        private void add(final ca.spottedleaf.moonrise.patches.chunk_system.level.entity.ChunkEntitySlices.LivingSection section, final int start, final int end) {
++            if (this.runs >= 128) return;
++            if (this.runs == this.sections.length) {
++                this.sections = java.util.Arrays.copyOf(this.sections, this.runs * 2);
++                this.spans = java.util.Arrays.copyOf(this.spans, this.runs * 2);
++            }
++            this.sections[this.runs] = section;
++            this.spans[this.runs++] = (start << 16) | end;
++            this.covered += end - start;
++        }
++
++        private boolean freeze(final net.minecraft.world.entity.npc.villager.Villager body, final AABB query, final it.unimi.dsi.fastutil.objects.ObjectArrayList<LivingEntity> nearby,
++                               final OrderProof prior) {
++            final int count = nearby.size();
++            if (count < 64 || count > MAX_VILLAGER_NEIGHBORS || count - this.covered > 128 || count < this.covered
++                    || query.getClass() != AABB.class || nearby.getClass() != it.unimi.dsi.fastutil.objects.ObjectArrayList.class
++                    || !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(body)) return false;
++            final Object[] entries = nearby.elements();
++            if (count != this.covered) this.gaps = new net.minecraft.world.phys.Vec3[count - this.covered];
++            int cursor = 0, gap = 0;
++            // Wait until the scan finishes. A later predicate can move or remove an earlier entity.
++            for (int i = 0; i <= this.runs; ++i) {
++                final int start = i == this.runs ? count : this.spans[i] >>> 16;
++                final int end = i == this.runs ? count : this.spans[i] & 65535;
++                if (cursor > start || end < start || end > count) return false;
++                for (; cursor < start; ++cursor) {
++                    final LivingEntity other = (LivingEntity)entries[cursor];
++                    if (!canRank(other)) return false;
++                    this.gaps[gap++] = other.position();
++                }
++                if (i == this.runs) break;
++                final Object stamp = ((ca.spottedleaf.moonrise.patches.chunk_system.level.entity.ChunkEntitySlices.LivingSection)this.sections[i]).currentStamp();
++                if (stamp == null) return false;
++                this.sections[i] = stamp;
++                cursor = end;
++            }
++            this.actor = prior != null && prior.actor.refersTo(body) ? prior.actor : new java.lang.ref.WeakReference<>(body);
++            this.origin = body.position();
++            this.bounds = query;
++            return true;
++        }
++
++        private boolean sameInputs(final OrderProof prior) {
++            if (prior == null || this.actor != prior.actor || this.origin != prior.origin
++                    || this.runs != prior.runs || !this.bounds.equals(prior.bounds)) return false;
++            for (int i = 0; i < this.runs; ++i) {
++                if (this.spans[i] != prior.spans[i] || this.sections[i] != prior.sections[i]) return false;
++            }
++            if (this.gaps != null) {
++                for (int i = 0; i < this.gaps.length; ++i) {
++                    if (this.gaps[i] != prior.gaps[i]) return false;
++                }
++            }
++            return true;
++        }
++    }
++
++    private static final class Distances implements it.unimi.dsi.fastutil.ints.IntComparator {
++        private static final ThreadLocal<Distances> LOCAL = ThreadLocal.withInitial(() -> new Distances(1024));
++        private final double[] distances;
++        private final int[] indices;
++
++        private Distances(final int capacity) {
++            this.distances = new double[capacity];
++            this.indices = new int[capacity];
++        }
++
++        private static Distances forSize(final int count) {
++            final Distances current = LOCAL.get();
++            if (count <= current.indices.length) return current;
++            final Distances larger = new Distances(MAX_VILLAGER_NEIGHBORS);
++            LOCAL.set(larger);
++            return larger;
++        }
++
++        @Override
++        public int compare(final int left, final int right) {
++            return Double.compare(this.distances[left], this.distances[right]);
++        }
++
++        private void order(final Object[] entities, final int size) {
++            // Use the same fastutil sort so ties come out in the same order.
++            it.unimi.dsi.fastutil.ints.IntArrays.quickSort(this.indices, 0, size, this);
++            this.permute(entities, size);
++        }
++
++        // Slot 0 is the length. A complemented index means it tied with the previous entry.
++        // Check every adjacent pair, including ties. If they all match, quicksort would make the same swaps.
++        private boolean replay(final short[] saved, final int size) {
++            if (saved[0] != size) return false;
++            int previous = saved[1];
++            this.indices[0] = previous;
++            for (int i = 1; i < size; ++i) {
++                final int code = saved[i + 1];
++                final int current = code < 0 ? ~code : code;
++                final int cmp = Double.compare(this.distances[previous], this.distances[current]);
++                if (code < 0 ? cmp != 0 : cmp >= 0) return false;
++                this.indices[i] = current;
++                previous = current;
++            }
++            return true;
++        }
++
++        private void order(final Object[] entities, final int size, final short[] saved) {
++            if (!this.replay(saved, size)) {
++                for (int i = 0; i < size; ++i) this.indices[i] = i;
++                it.unimi.dsi.fastutil.ints.IntArrays.quickSort(this.indices, 0, size, this);
++                saved[1] = (short)this.indices[0];
++                for (int i = 1; i < size; ++i) {
++                    final int index = this.indices[i];
++                    saved[i + 1] = (short)(this.compare(this.indices[i - 1], index) == 0 ? ~index : index);
++                }
++                saved[0] = (short)size;
++            }
++            this.permute(entities, size);
++        }
++
++        private void apply(final Object[] entities, final int size, final short[] saved) {
++            for (int i = 0; i < size; ++i) {
++                final int code = saved[i + 1];
++                this.indices[i] = code < 0 ? ~code : code;
++            }
++            this.permute(entities, size);
++        }
++
++        private void permute(final Object[] entities, final int size) {
++            final int[] indices = this.indices;
++            for (int i = 0; i < size; ++i) {
++                if (indices[i] == i) continue;
++                final Object start = entities[i];
++                int here = i;
++                for (;;) {
++                    final int next = indices[here];
++                    indices[here] = here;
++                    if (next == i) break;
++                    entities[here] = entities[next];
++                    here = next;
++                }
++                entities[here] = start;
++            }
++        }
++    }
++
++    private boolean sortNeighbors(final LivingEntity body, final it.unimi.dsi.fastutil.objects.ObjectArrayList<LivingEntity> nearby) {
++        final int count = nearby.size();
++        if (count < 48 || count > MAX_VILLAGER_NEIGHBORS || body.getClass() != net.minecraft.world.entity.npc.villager.Villager.class || nearby.getClass() != it.unimi.dsi.fastutil.objects.ObjectArrayList.class
++                || !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(body)) return false;
++        final Object[] entities = nearby.elements();
++        final Distances buffer = Distances.forSize(count);
++        for (int i = 0; i < count; ++i) {
++            final LivingEntity other = (LivingEntity)entities[i];
++            if (!canRank(other)) return false;
++            buffer.distances[i] = body.distanceToSqr(other);
++        }
++        if (count < 64) {
++            this.previousOrder = null;
++            for (int i = 0; i < count; ++i) buffer.indices[i] = i;
++            buffer.order(entities, count);
++        } else {
++            if (this.previousOrder == null || this.previousOrder.length <= count
++                    || this.previousOrder.length > count * 2 + 1) {
++                this.previousOrder = new short[((count + 31) & ~31) + 1];
++            }
++            buffer.order(entities, count, this.previousOrder);
++        }
++        return true;
++    // Canvas end - recheck nearby entities when the list changes
+     }
+ 
+     @Override
