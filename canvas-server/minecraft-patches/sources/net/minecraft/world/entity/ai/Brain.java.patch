@@ -1,21 +1,95 @@
 --- a/net/minecraft/world/entity/ai/Brain.java
 +++ b/net/minecraft/world/entity/ai/Brain.java
-@@ -40,16 +_,34 @@
+@@ -40,16 +_,108 @@
  
  public class Brain<E extends LivingEntity> {
      private static final int SCHEDULE_UPDATE_DELAY = 20;
 -    private final Map<MemoryModuleType<?>, MemorySlot<?>> memories = new HashMap<>();
 -    private final Map<SensorType<? extends Sensor<? super E>>, Sensor<? super E>> sensors = new LinkedHashMap<>();
 -    private final Map<Integer, Map<Activity, Set<BehaviorControl<? super E>>>> availableBehaviorsByPriority = new TreeMap<>();
++    // Canvas start - speed up brain memory and behavior lookups
++    // Cache the slot. Its value can change and the map still controls iteration order.
++    private static final MemorySlot<?>[] NO_SLOTS = new MemorySlot<?>[0];
++    private MemorySlot<?>[] builtinSlots = NO_SLOTS;
++    private boolean mayHaveTimers;
++
++    // A memory can expire without calling eraseMemory, so update the bit there too.
++    private long canvas$present;
++
++    public final boolean canvas$disproves(final long checked, final long expected) {
++        return ((this.canvas$present ^ expected) & checked) != 0L;
++    }
++
++    private void canvas$presence(final MemoryModuleType<?> type, final boolean present) {
++        if (type == null || type.canvas$builtinSlot < 0 || type.canvas$builtinSlot >= MemoryModuleType.CANVAS_BUILTIN_SLOTS) return;
++        final long bit = 1L << type.canvas$builtinSlot;
++        if (present) this.canvas$present |= bit;
++        else this.canvas$present &= ~bit;
++    }
++
++    private void canvas$expired(final MemorySlot<?> slot) {
++        for (int i = 0; i < this.builtinSlots.length; ++i) {
++            if (this.builtinSlots[i] == slot) {
++                this.canvas$present &= ~(1L << i);
++                break;
++            }
++        }
++    }
++    // Registration never replaces a slot. Reading it directly still picks up expiry and erasure.
++    private @Nullable MemorySlot<?> jobSiteSlot;
 +    // Leaf start - Replace brain maps with optimized collection
 +    private final Map<MemoryModuleType<?>, MemorySlot<?>> memories = new it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap<>();
-+    private final Map<SensorType<? extends Sensor<? super E>>, Sensor<? super E>> sensors = new it.unimi.dsi.fastutil.objects.Reference2ReferenceArrayMap<>();
++    private static final Sensor<?>[] NO_SENSORS = new Sensor<?>[0];
++    private final Sensor<? super E>[] tickSensors;
++    // Canvas end - speed up brain memory and behavior lookups
 +    private final Map<Integer, Map<Activity, Set<BehaviorControl<? super E>>>> availableBehaviorsByPriority = new it.unimi.dsi.fastutil.objects.Object2ObjectRBTreeMap<>();
 +    public static final Map[] EMPTY_MAP_ARRAY = {};
 +    public static final Set[] EMPTY_SET_ARRAY = {};
 +    public static final io.canvasmc.canvas.util.map.BehaviorControlArraySet[] EMPTY_BEHAVIOR_ARRAY = {};
 +    private Map<Activity, Set<BehaviorControl<? super E>>>[] availableBehaviorsByPriorityArray = EMPTY_MAP_ARRAY;
 +    private io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super E>[] activeBehaviors = EMPTY_BEHAVIOR_ARRAY;
++    // Canvas start - speed up brain memory and behavior lookups
++    private @Nullable Itinerary<E> canvas$groups;
++    private boolean canvas$starting;
++
++    private record Itinerary<A extends LivingEntity>(
++        io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super A>[] groups, int[] origins
++    ) {}
++
++    private @Nullable Itinerary<E> canvas$compile() {
++        int count = 0;
++        final Map<Activity, Set<BehaviorControl<? super E>>>[] layers = this.availableBehaviorsByPriorityArray;
++        if (layers.length > 65535) return null;
++        for (final Map<Activity, Set<BehaviorControl<? super E>>> entries : layers) {
++            if (entries.size() > 255) return null;
++            for (int i = 0; i < entries.size(); ++i) {
++                final Object group = ((io.canvasmc.canvas.util.map.ActivityArrayMap<?>)entries).v[i];
++                if (canvas$eligible(group)) ++count;
++            }
++        }
++        final io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super E>[] groups = (io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super E>[])
++            new io.canvasmc.canvas.util.map.BehaviorControlArraySet[count];
++        final int[] origins = new int[count];
++        int out = 0;
++        for (int p = 0; p < layers.length; ++p) {
++            final io.canvasmc.canvas.util.map.ActivityArrayMap<Set<BehaviorControl<? super E>>> entries = (io.canvasmc.canvas.util.map.ActivityArrayMap<Set<BehaviorControl<? super E>>>)layers[p];
++            for (int i = 0; i < entries.size(); ++i) {
++                if (canvas$eligible(entries.v[i])) {
++                    groups[out] = (io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super E>)entries.v[i];
++                    origins[out++] = p << 16 | entries.size() << 8 | i;
++                }
++            }
++        }
++        return new Itinerary<>(groups, origins);
++    }
++
++    private boolean canvas$eligible(final Object group) {
++        if (((io.canvasmc.canvas.util.map.BehaviorControlArraySet<?>)group).running()) return true;
++        for (final io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super E> active : this.activeBehaviors) if (active == group) return true;
++        return false;
++    }
++    // Canvas end - speed up brain memory and behavior lookups
++
      private @Nullable EnvironmentAttribute<Activity> schedule;
 -    private final Map<Activity, Set<Pair<MemoryModuleType<?>, MemoryStatus>>> activityRequirements = new HashMap<>();
 -    private final Map<Activity, Set<MemoryModuleType<?>>> activityMemoriesToEraseWhenStopped = new HashMap<>();
@@ -42,7 +116,32 @@
  
      public static <E extends LivingEntity> Brain.Provider<E> provider(final Collection<? extends SensorType<? extends Sensor<? super E>>> sensorTypes) {
          return new Brain.Provider<>(ImmutableList.of(), sensorTypes, var0 -> List.of());
-@@ -102,10 +_,12 @@
+@@ -82,16 +_,23 @@
+             this.registerMemory(memoryType);
+         }
+ 
++        // Canvas start - speed up brain memory and behavior lookups
++        // We're done registering sensors. Keep the order we got after shuffling and removing duplicates.
++        final Map<SensorType<? extends Sensor<? super E>>, Sensor<? super E>> sensors =
++                new it.unimi.dsi.fastutil.objects.Reference2ReferenceArrayMap<>();
+         for (SensorType<? extends Sensor<? super E>> sensorType : sensorTypes) {
+             Sensor<? super E> newSensor = (Sensor<? super E>)sensorType.create();
+             newSensor.randomlyDelayStart(randomSource);
+-            this.sensors.put(sensorType, newSensor);
++            sensors.put(sensorType, newSensor);
++        // Canvas end - speed up brain memory and behavior lookups
+ 
+             for (MemoryModuleType<?> type : newSensor.requires()) {
+                 this.registerMemory(type);
+             }
+         }
+ 
++        this.tickSensors = (Sensor<? super E>[])sensors.values().toArray(NO_SENSORS); // Canvas - speed up brain memory and behavior lookups
++
+         for (ActivityData<E> activity : activities) {
+             this.addActivity(activity.activityType(), activity.behaviorPriorityPairs(), activity.conditions(), activity.memoriesToEraseWhenStopped());
+         }
+@@ -102,13 +_,26 @@
  
          this.setCoreActivities(ImmutableSet.of(Activity.CORE));
          this.useDefaultActivity();
@@ -51,14 +150,42 @@
  
      private void registerMemory(final MemoryModuleType<?> memoryType) {
          this.memories.putIfAbsent(memoryType, MemorySlot.create());
++    // Canvas start - speed up brain memory and behavior lookups
++        if (memoryType != null && memoryType.canvas$builtinSlot >= 0
++                && memoryType.canvas$builtinSlot < MemoryModuleType.CANVAS_BUILTIN_SLOTS) {
++            if (this.builtinSlots == NO_SLOTS) this.builtinSlots = new MemorySlot<?>[MemoryModuleType.CANVAS_BUILTIN_SLOTS];
++            this.builtinSlots[memoryType.canvas$builtinSlot] = this.memories.get(memoryType);
++        }
++        if (memoryType != null && memoryType == MemoryModuleType.JOB_SITE) {
++            this.jobSiteSlot = this.memories.get(memoryType);
++        }
 +        this.lithium$onMemoryModified(); // Canvas - optimize brain
      }
  
      public Brain() {
-@@ -156,11 +_,19 @@
++        this.tickSensors = (Sensor<? super E>[])NO_SENSORS;
++    // Canvas end - speed up brain memory and behavior lookups
+         this.setCoreActivities(ImmutableSet.of(Activity.CORE));
+         this.useDefaultActivity();
+     }
+@@ -138,6 +_,12 @@
+     }
+ 
+     private <T> @Nullable MemorySlot<T> getMemorySlotIfPresent(final MemoryModuleType<T> memoryType) {
++        // Canvas start - speed up brain memory and behavior lookups
++        if (memoryType != null) {
++            final int index = memoryType.canvas$builtinSlot;
++            if (index >= 0 && index < this.builtinSlots.length) return (MemorySlot<T>)this.builtinSlots[index];
++        }
++        // Canvas end - speed up brain memory and behavior lookups
+         return (MemorySlot<T>)this.memories.get(memoryType);
+     }
+ 
+@@ -156,12 +_,22 @@
  
      public void clearMemories() {
          this.memories.values().forEach(MemorySlot::clear);
++        this.canvas$present = 0L; // Canvas - speed up brain memory and behavior lookups
 +        this.availableBehaviorsByPriorityArray = EMPTY_MAP_ARRAY; // Leaf - Replace brain maps with optimized collection
 +        this.activeBehaviors = EMPTY_BEHAVIOR_ARRAY; // Leaf - Replace brain maps with optimized collection
 +        this.lithium$onMemoryModified(); // Canvas - optimize brain
@@ -73,9 +200,11 @@
 +            }
 +            // Canvas end - optimize brain
              slot.clear();
++            this.canvas$presence(type, false); // Canvas - speed up brain memory and behavior lookups
          }
      }
-@@ -194,8 +_,18 @@
+ 
+@@ -194,9 +_,25 @@
              }
  
              if (value == null) {
@@ -85,6 +214,7 @@
 +                }
 +                // Canvas end - optimize brain
                  slot.clear();
++                this.canvas$presence(type, false); // Canvas - speed up brain memory and behavior lookups
              } else {
 +                // Canvas start - optimize brain
 +                if (slot.hasValue() == (value == null)) {
@@ -92,9 +222,15 @@
 +                }
 +                // Canvas end - optimize brain
                  slot.set(value, tileToLive);
++                // Canvas start - speed up brain memory and behavior lookups
++                this.canvas$presence(type, true);
++                if (type == MemoryModuleType.JOB_SITE) canvas$invalidateJobClaims();
++                if (slot.canExpire()) this.mayHaveTimers = true;
++                // Canvas end - speed up brain memory and behavior lookups
              }
          }
-@@ -209,8 +_,18 @@
+     }
+@@ -209,18 +_,113 @@
              }
  
              if (value == null) {
@@ -104,6 +240,7 @@
 +                }
 +                // Canvas end - optimize brain
                  slot.clear();
++                this.canvas$presence(type, false); // Canvas - speed up brain memory and behavior lookups
              } else {
 +                // Canvas start - optimize brain
 +                if (slot.hasValue() == (value == null)) {
@@ -111,11 +248,133 @@
 +                }
 +                // Canvas end - optimize brain
                  slot.set(value);
++    // Canvas start - speed up brain memory and behavior lookups
++                this.canvas$presence(type, true);
++                if (type == MemoryModuleType.JOB_SITE) canvas$invalidateJobClaims();
              }
++        }
++    }
++
++    // We can skip a scan only if nobody else claimed the site. Setting JOB_SITE in any region
++    // can change that. Clearing it or letting it expire can't add a claimant.
++    private static volatile Object canvas$jobChange = new Object();
++
++    public static Object canvas$jobChange() {
++        return canvas$jobChange;
++    }
++
++    public static void canvas$invalidateJobClaims() {
++        canvas$jobChange = new Object();
++    }
++
++    public final net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.@Nullable Roster canvas$competingRoster(
++            final List<LivingEntity> entries) {
++        if (this.getClass() != Brain.class) return null;
++        final MemorySlot<?> slot = this.getMemorySlotIfPresent(MemoryModuleType.NEAREST_VISIBLE_LIVING_ENTITIES);
++        if (slot != null && slot.value() instanceof net.minecraft.world.entity.ai.memory.NearestVisibleLivingEntities visible) {
++            return visible.canvas$identity(entries);
++        }
++        return null;
++    }
++
++    public final boolean canvas$excludesJobSite(final net.minecraft.core.GlobalPos pos) {
++        if (this.getClass() != Brain.class || this.jobSiteSlot == null) return false;
++        final Object site = this.jobSiteSlot.value();
++        return site == null || site instanceof net.minecraft.core.GlobalPos actual && actual.pos() != null
++            && actual.pos().getClass() == net.minecraft.core.BlockPos.class && !pos.equals(actual);
++    }
++
++    public final boolean canvas$matchesJobSite(final net.minecraft.core.GlobalPos pos) {
++        if (this.jobSiteSlot != null && this.getClass() == Brain.class) {
++            final Object site = this.jobSiteSlot.value();
++            return site != null && pos.equals(site);
++        }
++        // Custom getters and unregistered memories still need to go through getMemory.
++        final Optional<net.minecraft.core.GlobalPos> site = this.getMemory(MemoryModuleType.JOB_SITE);
++        return site.isPresent() && pos.equals(site.get());
++    }
++
++    private net.minecraft.world.entity.ai.sensing.NearestLivingEntitySensor.@Nullable Exposure canvas$exposure;
++
++    public final void canvas$track(final net.minecraft.world.entity.ai.sensing.NearestLivingEntitySensor.Exposure exposure) {
++        // Something may still have the old visible list.
++        if (this.canvas$exposure != null) this.canvas$exposure.publish();
++        this.canvas$exposure = exposure;
++    }
++
++    private void canvas$publish(final MemoryModuleType<?> type) {
++        if (type == MemoryModuleType.NEAREST_LIVING_ENTITIES && this.canvas$exposure != null) {
++            this.canvas$exposure.publish();
++            this.canvas$exposure = null;
          }
-@@ -370,15 +_,18 @@
+     }
+ 
+     public <U> Optional<U> getMemory(final MemoryModuleType<U> type) {
++        this.canvas$publish(type);
+         return Optional.ofNullable(this.getMemorySlot(type).value());
+     }
+ 
++    // Skip the extra Optional for built-in checks. We still need a fresh accessor every time
++    // and custom conditions need to handle the value themselves.
++    @SuppressWarnings("unchecked")
++    public final <F extends com.mojang.datafixers.kinds.K1, U> net.minecraft.world.entity.ai.behavior.declarative.@Nullable MemoryAccessor<F, U> canvas$read(final net.minecraft.world.entity.ai.behavior.declarative.MemoryCondition<F, U> condition) {
++        return this.canvas$read(condition, null);
++    }
++
++    @SuppressWarnings("unchecked")
++    public final <F extends com.mojang.datafixers.kinds.K1, U> net.minecraft.world.entity.ai.behavior.declarative.@Nullable MemoryAccessor<F, U> canvas$read(
++            final net.minecraft.world.entity.ai.behavior.declarative.MemoryCondition<F, U> condition, final net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.@Nullable ReadKey keyForPoi) {
++        final MemoryModuleType<U> key = condition.memory();
++        if (keyForPoi == null) this.canvas$publish(key);
++        final MemorySlot<U> slot = this.getMemorySlotIfPresent(key);
++        if (slot == null) return null;
++        final U value = slot.value();
++        if (condition instanceof net.minecraft.world.entity.ai.behavior.declarative.MemoryCondition.Absent<?>) {
++            return value == null ? (net.minecraft.world.entity.ai.behavior.declarative.MemoryAccessor<F, U>)new net.minecraft.world.entity.ai.behavior.declarative.MemoryAccessor<>(this, key, com.mojang.datafixers.kinds.Const.create(com.mojang.datafixers.util.Unit.INSTANCE)) : null;
++        }
++        if (condition instanceof net.minecraft.world.entity.ai.behavior.declarative.MemoryCondition.Present<?>) {
++            return value == null ? null : (net.minecraft.world.entity.ai.behavior.declarative.MemoryAccessor<F, U>)new net.minecraft.world.entity.ai.behavior.declarative.MemoryAccessor<>(this, key, com.mojang.datafixers.kinds.IdF.create(value));
++        }
++        return condition.createAccessor(this, Optional.ofNullable(value));
++    }
++
+     public <U> @Nullable Optional<U> getMemoryInternal(final MemoryModuleType<U> type) {
++        this.canvas$publish(type);
++    // Canvas end - speed up brain memory and behavior lookups
+         MemorySlot<U> slot = this.getMemorySlotIfPresent(type);
+         return slot == null ? null : Optional.ofNullable(slot.value());
+     }
+@@ -230,7 +_,13 @@
+     }
+ 
+     public void forEach(final Brain.Visitor visitor) {
+-        this.memories.forEach((memoryModuleType, slot) -> callVisitor(visitor, (MemoryModuleType<?>)memoryModuleType, (MemorySlot<?>)slot));
++        // Canvas start - speed up brain memory and behavior lookups
++        this.memories.forEach((memoryModuleType, slot) -> {
++            // The last visitor may have changed this slot.
++            this.canvas$publish(memoryModuleType);
++            callVisitor(visitor, (MemoryModuleType<?>)memoryModuleType, (MemorySlot<?>)slot);
++        });
++        // Canvas end - speed up brain memory and behavior lookups
+     }
+ 
+     private static <U> void callVisitor(final Brain.Visitor visitor, final MemoryModuleType<U> memoryModuleType, final MemorySlot<?> slot) {
+@@ -238,6 +_,10 @@
+     }
+ 
+     public <U> boolean isMemoryValue(final MemoryModuleType<U> memoryType, final U value) {
++        // Canvas start - speed up brain memory and behavior lookups
++        // A custom equals can keep a reference to the list.
++        this.canvas$publish(memoryType);
++        // Canvas end - speed up brain memory and behavior lookups
+         MemorySlot<U> slot = this.getMemorySlotIfPresent(memoryType);
+         return slot != null && Objects.equals(value, slot.value());
+     }
+@@ -369,16 +_,21 @@
+                 this.registerMemory(requiredMemory);
              }
  
++            this.canvas$groups = null; // Canvas - speed up brain memory and behavior lookups
              this.availableBehaviorsByPriority
 -                .computeIfAbsent(pair.getFirst(), key -> new HashMap<>())
 -                .computeIfAbsent(activity, key -> new LinkedHashSet<>())
@@ -128,25 +387,58 @@
  
      @VisibleForTesting
      public void removeAllBehaviors() {
++        this.canvas$groups = null; // Canvas - speed up brain memory and behavior lookups
          this.availableBehaviorsByPriority.clear();
 +        this.availableBehaviorsByPriorityArray = EMPTY_MAP_ARRAY; // Leaf - Replace brain maps with optimized collection
 +        this.activeBehaviors = EMPTY_BEHAVIOR_ARRAY; // Leaf - Replace brain maps with optimized collection
      }
  
      public boolean isActive(final Activity activity) {
-@@ -399,48 +_,111 @@
+@@ -388,59 +_,185 @@
+     public void tick(final ServerLevel level, final E body) {
+         this.forgetOutdatedMemories();
+         this.tickSensors(level, body);
+-        this.startEachNonRunningBehavior(level, body);
++    // Canvas start - speed up brain memory and behavior lookups
++        // tryStart can call back into this. Don't replace the schedule until the outer call finishes.
++        final boolean outer = this.canvas$starting;
++        this.canvas$starting = true;
++        try {
++            this.startEachNonRunningBehavior(level, body);
++        } finally {
++            this.canvas$starting = outer;
++        }
+         this.tickEachRunningBehavior(level, body);
+     }
+ 
+     private void tickSensors(final ServerLevel level, final E body) {
+-        for (Sensor<? super E> sensor : this.sensors.values()) {
++        for (Sensor<? super E> sensor : this.tickSensors) {
++    // Canvas end - speed up brain memory and behavior lookups
+             sensor.tick(level, body);
+         }
      }
  
      private void forgetOutdatedMemories() {
 -        this.memories.values().forEach(MemorySlot::tick);
++        // Canvas start - speed up brain memory and behavior lookups
++        // Only the TTL overload sets a timer. Clearing one early just costs us one extra scan.
++        if (!this.mayHaveTimers) return;
++        this.mayHaveTimers = false;
++        // Canvas end - speed up brain memory and behavior lookups
 +        // Canvas start - optimize brain
 +        this.memories.values().forEach(slot -> {
 +            boolean b = slot.canExpire(); // canExpire implies hasValue
 +            if (b) {
 +                slot.tick();
 +                if (!slot.hasValue()) {
++                // Canvas start - speed up brain memory and behavior lookups
++                    this.canvas$expired(slot);
 +                    // Expired memory was deleted during tick
 +                    this.lithium$onMemoryModified();
++                } else {
++                    this.mayHaveTimers = true;
++                // Canvas end - speed up brain memory and behavior lookups
 +                }
 +            }
 +        });
@@ -181,6 +473,7 @@
 +                    if (behaviorControl.getStatus() == Behavior.Status.RUNNING) {
 +                        behaviorControl.doStop(level, body, body.level().getGameTime());
 +                        behaviorControls.dec();
++                        this.canvas$groups = null; // Canvas - speed up brain memory and behavior lookups
 +                    }
 +                }
 +            }
@@ -209,6 +502,7 @@
 +        }
 +        var aact = (io.canvasmc.canvas.util.map.ActivityBitSet) this.activeActivities;
 +        if (activeBehaviors == EMPTY_BEHAVIOR_ARRAY || aact.unsetDirty()) {
++            this.canvas$groups = null; // Canvas - speed up brain memory and behavior lookups
 +            var list = it.unimi.dsi.fastutil.objects.ReferenceArrayList.wrap(activeBehaviors);
 +            list.clear();
 +            int activeSet = aact.bitSet();
@@ -232,11 +526,16 @@
 +            var behaviorControlsRaw = behaviorControls.raw();
 +            for (int i = 0, size1 = behaviorControls.size(); i < size1; i++) {
 +                BehaviorControl<? super E> behaviorControl = behaviorControlsRaw[i];
-+                if (behaviorControl.getStatus() == Behavior.Status.STOPPED) {
-+                    if (behaviorControl.tryStart(level, body, time)) {
-+                        behaviorControls.inc();
-+                    }
++                // Canvas start - speed up brain memory and behavior lookups
++                // These two implementations have final entry points. Use the interface for everything else.
++                if (behaviorControl instanceof net.minecraft.world.entity.ai.behavior.OneShot<? super E> once) {
++                    if (once.getStatus() == Behavior.Status.STOPPED && once.tryStart(level, body, time)) behaviorControls.inc();
++                } else if (behaviorControl instanceof Behavior<? super E> behavior) {
++                    if (behavior.getStatus() == Behavior.Status.STOPPED && behavior.tryStart(level, body, time)) behaviorControls.inc();
++                } else if (behaviorControl.getStatus() == Behavior.Status.STOPPED && behaviorControl.tryStart(level, body, time)) {
++                    behaviorControls.inc();
 +                }
++                // Canvas end - speed up brain memory and behavior lookups
 +            }
 +        }
 +        // Leaf end - optimize brain
@@ -252,26 +551,72 @@
 +        if (this.availableBehaviorsByPriorityArray.length != this.availableBehaviorsByPriority.size()) {
 +            this.availableBehaviorsByPriorityArray = this.availableBehaviorsByPriority.values().toArray(new Map[0]);
 +        }
-+        for (Map<Activity, Set<BehaviorControl<? super E>>> map : availableBehaviorsByPriorityArray) {
-+            var map1 = (io.canvasmc.canvas.util.map.ActivityArrayMap<Set<BehaviorControl<? super E>>>) map;
-+            for (int index = 0, size = map1.size(); index < size; index++) {
-+                var behaviorControls = (io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super E>) map1.v[index];
-+                if (!behaviorControls.running()) {
-+                    continue;
-+                }
-+                BehaviorControl<? super E>[] behaviorControlsRaw = behaviorControls.raw();
-+                for (int i = 0, size1 = behaviorControls.size(); i < size1; i++) {
-+                    BehaviorControl<? super E> behaviorControl = behaviorControlsRaw[i];
-+                    if (behaviorControl.getStatus() == Behavior.Status.RUNNING) {
-+                        behaviorControl.tickOrStop(level, body, timestamp);
-+                        if (behaviorControl.getStatus() == Behavior.Status.STOPPED) {
-+                            behaviorControls.dec();
-+                        }
++    // Canvas start - speed up brain memory and behavior lookups
++        final Map<Activity, Set<BehaviorControl<? super E>>>[] layers = this.availableBehaviorsByPriorityArray;
++        int p = 0, start = 0, stop = -1;
++        if (!this.canvas$starting) {
++            Itinerary<E> plan = this.canvas$groups;
++            if (plan == null) this.canvas$groups = plan = canvas$compile();
++            if (plan != null) {
++                final io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super E>[] groups = plan.groups;
++                for (int i = 0; i < groups.length; ++i) {
++                    final io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super E> group = groups[i];
++                    if (!group.running()) continue;
++                    canvas$tickGroup(group, level, body, timestamp);
++                    if (this.canvas$groups != plan) {
++                        // The original loop saved the priorities up front, but only read each map's size when it got there.
++                        final int origin = plan.origins[i];
++                        p = origin >>> 16;
++                        start = (origin & 255) + 1;
++                        stop = (origin >>> 8) & 255;
++                        break;
 +                    }
 +                }
++                if (stop < 0) return;
 +            }
 +        }
-+        // Leaf end - optimize brain
++
++        for (; p < layers.length; ++p) {
++            final io.canvasmc.canvas.util.map.ActivityArrayMap<Set<BehaviorControl<? super E>>> map = (io.canvasmc.canvas.util.map.ActivityArrayMap<Set<BehaviorControl<? super E>>>)layers[p];
++            for (int i = start, size = stop >= 0 ? stop : map.size(); i < size; ++i) {
++                final io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super E> group = (io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super E>)map.v[i];
++                if (group.running()) canvas$tickGroup(group, level, body, timestamp);
++            }
++            start = 0;
++            stop = -1;
++        }
++    }
++
++    private void canvas$tickGroup(final io.canvasmc.canvas.util.map.BehaviorControlArraySet<? super E> behaviorControls,
++                              final ServerLevel level, final E body, final long timestamp) {
++        BehaviorControl<? super E>[] behaviorControlsRaw = behaviorControls.raw();
++        for (int i = 0, size1 = behaviorControls.size(); i < size1; i++) {
++            BehaviorControl<? super E> behaviorControl = behaviorControlsRaw[i];
++            if (behaviorControl instanceof net.minecraft.world.entity.ai.behavior.OneShot<? super E> once) {
++                if (once.getStatus() == Behavior.Status.RUNNING) {
++                    once.tickOrStop(level, body, timestamp);
++                    if (once.getStatus() == Behavior.Status.STOPPED) behaviorControls.dec();
++                }
++            } else if (behaviorControl instanceof Behavior<? super E> behavior) {
++                if (behavior.getStatus() == Behavior.Status.RUNNING) {
++                    behavior.tickOrStop(level, body, timestamp);
++                    if (behavior.getStatus() == Behavior.Status.STOPPED) behaviorControls.dec();
++                }
++            } else if (behaviorControl.getStatus() == Behavior.Status.RUNNING) {
++                behaviorControl.tickOrStop(level, body, timestamp);
++                if (behaviorControl.getStatus() == Behavior.Status.STOPPED) behaviorControls.dec();
++            }
++        }
++    // Canvas end - speed up brain memory and behavior lookups
      }
  
      private boolean activityRequirementsAreMet(final Activity activity) {
+@@ -464,7 +_,7 @@
+     }
+ 
+     public boolean isBrainDead() {
+-        return this.memories.isEmpty() && this.sensors.isEmpty() && this.availableBehaviorsByPriority.isEmpty();
++        return this.memories.isEmpty() && this.tickSensors.length == 0 && this.availableBehaviorsByPriority.isEmpty(); // Canvas - speed up brain memory and behavior lookups
+     }
+ 
+     @FunctionalInterface

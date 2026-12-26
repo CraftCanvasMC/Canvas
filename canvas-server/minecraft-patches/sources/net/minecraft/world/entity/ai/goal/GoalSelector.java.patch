@@ -1,0 +1,282 @@
+--- a/net/minecraft/world/entity/ai/goal/GoalSelector.java
++++ b/net/minecraft/world/entity/ai/goal/GoalSelector.java
+@@ -1,9 +_,7 @@
+ package net.minecraft.world.entity.ai.goal;
+ 
+ import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
+-import java.util.EnumMap;
+ import java.util.EnumSet;
+-import java.util.Map;
+ import java.util.Set;
+ import java.util.function.Predicate;
+ 
+@@ -19,25 +_,91 @@
+             return false;
+         }
+     };
+-    private final Map<Goal.Flag, WrappedGoal> lockedFlags = new EnumMap<>(Goal.Flag.class);
++    // Canvas start - keep goal order across callbacks
++    // Keep EnumMap order. A null slot means the flag is free.
++    private final WrappedGoal[] lockedFlags = new WrappedGoal[GoalSelector.GOAL_FLAG_VALUES.length];
++    // Canvas end - keep goal order across callbacks
+     private final Set<WrappedGoal> availableGoals = new ObjectLinkedOpenHashSet<>();
+     private static final Goal.Flag[] GOAL_FLAG_VALUES = Goal.Flag.values(); // Paper - remove streams from GoalSelector
+     private final ca.spottedleaf.moonrise.common.set.OptimizedSmallEnumSet<net.minecraft.world.entity.ai.goal.Goal.Flag> goalTypes = new ca.spottedleaf.moonrise.common.set.OptimizedSmallEnumSet<>(Goal.Flag.class); // Paper - remove streams from GoalSelector
+     private int curRate; // Paper - EAR 2
+ 
++    // Canvas start - keep goal order across callbacks
++    private boolean canvas$exposed;
++    private boolean canvas$writing;
++    private @org.jspecify.annotations.Nullable Cursor canvas$order;
++
++    private static final class Cursor {
++        final WrappedGoal[] goals;
++        long candidates;
++        int next;
++        java.util.@org.jspecify.annotations.Nullable Iterator<WrappedGoal> remaining;
++
++        Cursor(final Set<WrappedGoal> source) {
++            this.goals = source.toArray(new WrappedGoal[source.size()]);
++            for (int i = 0; i < this.goals.length; ++i) {
++                if (this.goals[i].isRunning()) this.candidates |= 1L << i;
++            }
++        }
++    }
++
++    // Rebuild the iterator before anyone changes or gets a reference to the set.
++    // We can replay its position because the order hasn't changed yet. Only one pass can do this at a time.
++    private void canvas$invalidate() {
++        final Cursor current = this.canvas$order;
++        if (current == null) return;
++        if (current.next != 0) {
++            final java.util.Iterator<WrappedGoal> it = this.availableGoals.iterator();
++            for (int i = 0; i < current.next; ++i) it.next();
++            current.remaining = it;
++            this.canvas$exposed = true;
++        }
++        this.canvas$order = null;
++    }
++
++    private @org.jspecify.annotations.Nullable Cursor canvas$order() {
++        if (this.canvas$exposed || this.canvas$writing) return null;
++        final Cursor current = this.canvas$order;
++        if (current != null) {
++            if (current.next == 0) return current;
++            this.canvas$invalidate();
++            // A nested pass can start a suspended goal. Stick with the set until that call returns.
++            this.canvas$exposed = true;
++            return null;
++        }
++        final int size = this.availableGoals.size();
++        if (size == 0 || size > 64) return null;
++        return this.canvas$order = new Cursor(this.availableGoals);
++    }
++
+     public void addGoal(final int prio, final Goal goal) {
+-        this.availableGoals.add(new WrappedGoal(prio, goal));
++        this.canvas$invalidate();
++        final boolean wasWriting = this.canvas$writing;
++        this.canvas$writing = true;
++        try {
++            this.availableGoals.add(new WrappedGoal(prio, goal));
++        } finally {
++            this.canvas$writing = wasWriting;
++        }
+     }
+ 
+     public void removeAllGoals(final Predicate<Goal> predicate) {
+-        for (WrappedGoal availableGoal : this.availableGoals) {
+-            if (predicate.test(availableGoal.getGoal()) && availableGoal.isRunning()) {
+-                availableGoal.stop();
++        this.canvas$invalidate();
++        final boolean wasWriting = this.canvas$writing;
++        this.canvas$writing = true;
++        try {
++            for (WrappedGoal availableGoal : this.availableGoals) {
++                if (predicate.test(availableGoal.getGoal()) && availableGoal.isRunning()) {
++                    availableGoal.stop();
++                }
+             }
+-        }
+ 
+-        this.availableGoals.removeIf(goal -> predicate.test(goal.getGoal()));
++            this.availableGoals.removeIf(goal -> predicate.test(goal.getGoal()));
++        } finally {
++            this.canvas$writing = wasWriting;
++        }
+     }
++    // Canvas end - keep goal order across callbacks
+ 
+     // Paper start - EAR 2
+     public boolean inactiveTick() {
+@@ -64,14 +_,17 @@
+         return goal.getFlags().hasCommonElements(disabledFlags);
+     }
+ 
+-    private static boolean goalCanBeReplacedForAllFlags(final WrappedGoal goal, final Map<Goal.Flag, WrappedGoal> lockedFlags) {
++    private static boolean goalCanBeReplacedForAllFlags(final WrappedGoal goal, final WrappedGoal[] lockedFlags) { // Canvas - keep goal order across callbacks
+         long flagIterator = goal.getFlags().getBackingSet();
+         final int flagSize = goal.getFlags().size();
+         for (int i = 0; i < flagSize; ++i) {
+             final Goal.Flag flag = GOAL_FLAG_VALUES[Long.numberOfTrailingZeros(flagIterator)];
+             flagIterator ^= ca.spottedleaf.common.util.IntegerUtil.getTrailingBit(flagIterator);
+             // Paper end - Perf: optimize goal types
+-            if (!lockedFlags.getOrDefault(flag, NO_GOAL).canBeReplacedBy(goal)) {
++            // Canvas start - keep goal order across callbacks
++            final WrappedGoal owner = lockedFlags[flag.ordinal()];
++            if (!(owner == null ? NO_GOAL : owner).canBeReplacedBy(goal)) {
++            // Canvas end - keep goal order across callbacks
+                 return false;
+             }
+         }
+@@ -79,30 +_,89 @@
+         return true;
+     }
+ 
++    // Canvas start - keep goal order across callbacks
++    private void canvas$cleanup(final WrappedGoal goal) {
++        if (goal.isRunning() && (goalContainsAnyFlags(goal, this.goalTypes) || !goal.canContinueToUse())) { // Paper - Perf: optimize goal types by removing streams
++            goal.stop();
++        }
++    }
++
++    private void canvas$start(final WrappedGoal goal, final @org.jspecify.annotations.Nullable Cursor cursor) {
++        // Paper start
++        if (!goal.isRunning() && !goalContainsAnyFlags(goal, this.goalTypes) && goalCanBeReplacedForAllFlags(goal, this.lockedFlags) && goal.canUse()) {
++            long flagIterator = goal.getFlags().getBackingSet();
++            int wrappedGoalSize = goal.getFlags().size();
++            for (int i = 0; i < wrappedGoalSize; ++i) {
++                final Goal.Flag flag = GOAL_FLAG_VALUES[Long.numberOfTrailingZeros(flagIterator)];
++                flagIterator ^= ca.spottedleaf.common.util.IntegerUtil.getTrailingBit(flagIterator);
++                // Paper end
++                final WrappedGoal currentGoal = this.lockedFlags[flag.ordinal()];
++                (currentGoal == null ? NO_GOAL : currentGoal).stop();
++                this.lockedFlags[flag.ordinal()] = goal;
++            }
++
++            // Set this before start() since it can throw.
++            if (cursor != null) cursor.candidates |= 1L << (cursor.next - 1);
++            goal.start();
++        }
++    }
++
++    private void canvas$run(final WrappedGoal goal, final boolean forceTickAllRunningGoals) {
++        if (goal.isRunning() && (forceTickAllRunningGoals || goal.requiresUpdateEveryTick())) {
++            goal.tick();
++        }
++    }
++
+     public void tick() {
+-        for (WrappedGoal goal : this.availableGoals) {
+-            if (goal.isRunning() && (goalContainsAnyFlags(goal, this.goalTypes) || !goal.canContinueToUse())) { // Paper - Perf: optimize goal types by removing streams
+-                goal.stop();
++        if (!this.availableGoals.isEmpty()) {
++            final Cursor cursor = this.canvas$order();
++            if (cursor == null) {
++                for (final WrappedGoal goal : this.availableGoals) canvas$cleanup(goal);
++            } else {
++                try {
++                    long pending = cursor.candidates;
++                    while (pending != 0L) {
++                        final int i = Long.numberOfTrailingZeros(pending);
++                        pending &= pending - 1L;
++                        cursor.next = i + 1;
++                        final WrappedGoal goal = cursor.goals[i];
++                        canvas$cleanup(goal);
++                        if (cursor.remaining != null) {
++                            while (cursor.remaining.hasNext()) canvas$cleanup(cursor.remaining.next());
++                            break;
++                        }
++                        if (!goal.isRunning()) cursor.candidates &= ~(1L << i);
++                    }
++                } finally {
++                    cursor.next = 0;
++                }
+             }
+         }
+ 
+-        this.lockedFlags.entrySet().removeIf(entry -> !entry.getValue().isRunning());
++        for (int index = 0; index < this.lockedFlags.length; ++index) {
++            final WrappedGoal owner = this.lockedFlags[index];
++            if (owner != null && !owner.isRunning()) this.lockedFlags[index] = null;
++        }
+ 
+-        for (WrappedGoal goal : this.availableGoals) {
+-            // Paper start
+-            if (!goal.isRunning() && !goalContainsAnyFlags(goal, this.goalTypes) && goalCanBeReplacedForAllFlags(goal, this.lockedFlags) && goal.canUse()) {
+-                long flagIterator = goal.getFlags().getBackingSet();
+-                int wrappedGoalSize = goal.getFlags().size();
+-                for (int i = 0; i < wrappedGoalSize; ++i) {
+-                    final Goal.Flag flag = GOAL_FLAG_VALUES[Long.numberOfTrailingZeros(flagIterator)];
+-                    flagIterator ^= ca.spottedleaf.common.util.IntegerUtil.getTrailingBit(flagIterator);
+-                    // Paper end
+-                    WrappedGoal currentGoal = this.lockedFlags.getOrDefault(flag, NO_GOAL);
+-                    currentGoal.stop();
+-                    this.lockedFlags.put(flag, goal);
++        if (!this.availableGoals.isEmpty()) {
++            final Cursor cursor = this.canvas$order();
++            if (cursor == null) {
++                for (final WrappedGoal goal : this.availableGoals) canvas$start(goal, null);
++            } else {
++                try {
++                    for (int i = 0; i < cursor.goals.length; ++i) {
++                        cursor.next = i + 1;
++                        final WrappedGoal goal = cursor.goals[i];
++                        canvas$start(goal, cursor);
++                        if (cursor.remaining != null) {
++                            while (cursor.remaining.hasNext()) canvas$start(cursor.remaining.next(), null);
++                            break;
++                        }
++                    }
++                } finally {
++                    cursor.next = 0;
+                 }
+-
+-                goal.start();
++    // Canvas end - keep goal order across callbacks
+             }
+         }
+ 
+@@ -110,14 +_,39 @@
+     }
+ 
+     public void tickRunningGoals(final boolean forceTickAllRunningGoals) {
+-        for (WrappedGoal goal : this.availableGoals) {
+-            if (goal.isRunning() && (forceTickAllRunningGoals || goal.requiresUpdateEveryTick())) {
+-                goal.tick();
++        // Canvas start - keep goal order across callbacks
++        if (!this.availableGoals.isEmpty()) {
++            final Cursor cursor = this.canvas$order();
++            if (cursor == null) {
++                for (final WrappedGoal goal : this.availableGoals) canvas$run(goal, forceTickAllRunningGoals);
++            } else {
++                try {
++                    long pending = cursor.candidates;
++                    while (pending != 0L) {
++                        final int i = Long.numberOfTrailingZeros(pending);
++                        pending &= pending - 1L;
++                        cursor.next = i + 1;
++                        final WrappedGoal goal = cursor.goals[i];
++                        canvas$run(goal, forceTickAllRunningGoals);
++                        if (cursor.remaining != null) {
++                            while (cursor.remaining.hasNext()) canvas$run(cursor.remaining.next(), forceTickAllRunningGoals);
++                            break;
++                        }
++                        if (!goal.isRunning()) cursor.candidates &= ~(1L << i);
++                    }
++                } finally {
++                    cursor.next = 0;
++                }
++        // Canvas end - keep goal order across callbacks
+             }
+         }
+     }
+ 
+     public Set<WrappedGoal> getAvailableGoals() {
++        // Canvas start - keep goal order across callbacks
++        this.canvas$invalidate();
++        this.canvas$exposed = true;
++        // Canvas end - keep goal order across callbacks
+         return this.availableGoals;
+     }
+ 

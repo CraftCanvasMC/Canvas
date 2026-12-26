@@ -1,6 +1,42 @@
 --- a/net/minecraft/world/entity/ai/behavior/AcquirePoi.java
 +++ b/net/minecraft/world/entity/ai/behavior/AcquirePoi.java
-@@ -54,6 +_,21 @@
+@@ -27,6 +_,35 @@
+ public class AcquirePoi {
+     public static final int SCAN_RANGE = 48;
+ 
++    // Canvas start - skip redundant AI checks
++    // None of the built-in cases can start before next, even if the villager grows up in the meantime.
++    public static final class Window {
++        private final MutableLong next;
++
++        private Window(final MutableLong next) {
++            this.next = next;
++        }
++
++        public boolean pending(final ServerLevel level, final net.minecraft.world.entity.LivingEntity body) {
++            final long deadline = this.next.longValue();
++            if (deadline == 0L || body == null || level == null
++                    || body.getClass() != net.minecraft.world.entity.npc.villager.Villager.class
++                    || level.getClass() != ServerLevel.class || body.level() != level) return false;
++            final io.papermc.paper.threadedregions.RegionizedWorldData data = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegionizedWorldData();
++            if (data == null || data.world != level) return false;
++            final io.papermc.paper.threadedregions.RegionizedServer.WorldLevelData frame = data.getTickData();
++            if (frame == null || frame.nonRedstoneGameTime() >= deadline) return false;
++            final net.minecraft.world.entity.ai.Brain<?> brain = body.getBrain();
++            return brain != null && brain.getClass() == net.minecraft.world.entity.ai.Brain.class;
++        }
++
++        private static boolean stock(final MemoryModuleType<?> key) {
++            return key == MemoryModuleType.HOME || key == MemoryModuleType.JOB_SITE
++                || key == MemoryModuleType.POTENTIAL_JOB_SITE || key == MemoryModuleType.MEETING_POINT;
++        }
++    }
++    // Canvas end - skip redundant AI checks
++
+     public static BehaviorControl<PathfinderMob> create(
+         final Predicate<Holder<PoiType>> poiType,
+         final MemoryModuleType<GlobalPos> memoryToAcquire,
+@@ -54,73 +_,101 @@
          final Optional<Byte> onPoiAcquisitionEvent,
          final BiPredicate<ServerLevel, BlockPos> validPoi
      ) {
@@ -22,12 +58,143 @@
          int batchSize = 5;
          int rate = 20;
          MutableLong nextScheduledStart = new MutableLong(0L);
-@@ -92,7 +_,7 @@
-                         };
-                         // Paper start - optimise POI searches
-                         java.util.List<Pair<Holder<PoiType>, BlockPos>> poiPositionsRaw = new java.util.ArrayList<>();
+-        Long2ObjectMap<AcquirePoi.JitteredLinearRetry> batchCache = new Long2ObjectOpenHashMap<>();
+-        final net.minecraft.world.entity.ai.behavior.declarative.Trigger<PathfinderMob> trigger = (level, body, timestamp) -> { // Canvas - reuse acquire poi trigger
+-                        if (onlyIfAdult && body.isBaby()) {
+-                            return false;
+-                        }
+-
+-                        RandomSource random = level.getRandom();
+-                        if (nextScheduledStart.longValue() == 0L) {
+-                            nextScheduledStart.setValue(level.getGameTime() + random.nextInt(20));
+-                            return false;
+-                        }
+-
+-                        if (level.getGameTime() < nextScheduledStart.longValue()) {
+-                            return false;
+-                        }
+-
+-                        nextScheduledStart.setValue(timestamp + 20L + random.nextInt(20));
+-                        if (level.paperConfig().entities.behavior.stuckEntityPoiRetryDelay.enabled() && body.getNavigation().isStuck()) nextScheduledStart.add(level.paperConfig().entities.behavior.stuckEntityPoiRetryDelay.intValue()); // Paper - Next stuck check delay config
+-                        PoiManager poiManager = level.getPoiManager();
+-                        batchCache.long2ObjectEntrySet().removeIf(entry -> !entry.getValue().isStillValid(timestamp));
+-                        Predicate<BlockPos> cacheTest = pos -> {
+-                            AcquirePoi.JitteredLinearRetry retryMarker = batchCache.get(pos.asLong());
+-                            if (retryMarker == null) {
+-                                return true;
+-                            }
+-
+-                            if (!retryMarker.shouldRetry(timestamp)) {
+-                                return false;
+-                            }
+-
+-                            retryMarker.markAttempt(timestamp);
++        // Canvas start - skip redundant AI checks
++        final Window window = Window.stock(memoryToAcquire) && Window.stock(memoryToValidate)
++            ? new Window(nextScheduledStart) : null;
++        // The retry list is usually empty. Expiry order doesn't matter here.
++        Long2ObjectMap<AcquirePoi.JitteredLinearRetry> batchCache = new Long2ObjectOpenHashMap<>(2);
++        OneShot<PathfinderMob> acquirePoi = BehaviorBuilder.canvas$timed(window,
++            i -> {
++                final BehaviorBuilder<PathfinderMob, net.minecraft.world.entity.ai.behavior.declarative.MemoryAccessor<com.mojang.datafixers.kinds.Const.Mu<com.mojang.datafixers.util.Unit>, GlobalPos>> readToAcquire = i.absent(memoryToAcquire);
++                return i.canvas$terminal((level, body, timestamp) -> {
++                    final net.minecraft.world.entity.ai.Brain<?> toAcquireOwner = body.getBrain();
++                    final Optional<GlobalPos> toAcquireValue = toAcquireOwner.getMemoryInternal(memoryToAcquire);
++                    if (toAcquireValue == null || toAcquireValue.isPresent()) return false;
++                    if (onlyIfAdult && body.isBaby()) {
++                        return false;
++                    }
++
++                    RandomSource random = level.getRandom();
++                    if (nextScheduledStart.longValue() == 0L) {
++                        nextScheduledStart.setValue(level.getGameTime() + random.nextInt(20));
++                        return false;
++                    }
++
++                    if (level.getGameTime() < nextScheduledStart.longValue()) {
++                        return false;
++                    }
++
++                    nextScheduledStart.setValue(timestamp + 20L + random.nextInt(20));
++                    if (level.paperConfig().entities.behavior.stuckEntityPoiRetryDelay.enabled() && body.getNavigation().isStuck()) nextScheduledStart.add(level.paperConfig().entities.behavior.stuckEntityPoiRetryDelay.intValue()); // Paper - Next stuck check delay config
++                    PoiManager poiManager = level.getPoiManager();
++                    batchCache.long2ObjectEntrySet().removeIf(entry -> !entry.getValue().isStillValid(timestamp));
++                    Predicate<BlockPos> cacheTest = pos -> {
++                        AcquirePoi.JitteredLinearRetry retryMarker = batchCache.get(pos.asLong());
++                        if (retryMarker == null) {
+                             return true;
+-                        };
+-                        // Paper start - optimise POI searches
+-                        java.util.List<Pair<Holder<PoiType>, BlockPos>> poiPositionsRaw = new java.util.ArrayList<>();
 -                        ca.spottedleaf.moonrise.patches.poi_lookup.PoiAccess.findNearestPoiPositions(poiManager, poiType, cacheTest, body.blockPosition(), SCAN_RANGE, (double)((long)SCAN_RANGE * (long)SCAN_RANGE), PoiManager.Occupancy.HAS_SPACE, ca.spottedleaf.moonrise.patches.poi_lookup.PoiAccess.LOAD_FOR_SEARCHING, 5, poiPositionsRaw);
-+                        ca.spottedleaf.moonrise.patches.poi_lookup.PoiAccess.findNearestPoiPositions(poiManager, poiType, cacheTest, body.blockPosition(), scanRange.apply(body), (double)((long)SCAN_RANGE * (long)SCAN_RANGE), PoiManager.Occupancy.HAS_SPACE, shouldLoad.apply(body), 5, poiPositionsRaw); // Canvas - configurable scan range and if poi should load
-                         Set<Pair<Holder<PoiType>, BlockPos>> poiPositions = new java.util.HashSet<>(poiPositionsRaw.size());
-                         for (Pair<Holder<PoiType>, BlockPos> pair : poiPositionsRaw) {
-                             if (validPoi.test(level, pair.getSecond())) {
+-                        Set<Pair<Holder<PoiType>, BlockPos>> poiPositions = new java.util.HashSet<>(poiPositionsRaw.size());
+-                        for (Pair<Holder<PoiType>, BlockPos> pair : poiPositionsRaw) {
+-                            if (validPoi.test(level, pair.getSecond())) {
+-                                poiPositions.add(pair);
+-                            }
+-                        }
+-                        // Paper end - optimise POI searches
+-                        Path path = findPathToPois(body, poiPositions);
+-                        if (path != null && path.canReach()) {
+-                            BlockPos targetPos = path.getTarget();
+-                            poiManager.getType(targetPos).ifPresent(type -> {
+-                                poiManager.take(poiType, (t, poiPos) -> poiPos.equals(targetPos), targetPos, 1);
+-                                body.getBrain().setMemory(memoryToAcquire, Optional.of(GlobalPos.of(level.dimension(), targetPos))); // Canvas - reuse acquire poi trigger
+-                                onPoiAcquisitionEvent.ifPresent(event -> level.broadcastEntityEvent(body, event));
+-                                batchCache.clear();
+-                                level.debugSynchronizers().updatePoi(targetPos);
+-                            });
+-                        } else {
+-                            for (Pair<Holder<PoiType>, BlockPos> p : poiPositions) {
+-                                batchCache.computeIfAbsent(p.getSecond().asLong(), key -> new AcquirePoi.JitteredLinearRetry(random, timestamp));
+-                            }
+-                        }
+-
++                        }
++
++                        if (!retryMarker.shouldRetry(timestamp)) {
++                            return false;
++                        }
++
++                        retryMarker.markAttempt(timestamp);
+                         return true;
+-        }; final OneShot<PathfinderMob> acquirePoi = BehaviorBuilder.create(i -> i.group(i.absent(memoryToAcquire)).apply(i, (_) -> trigger)); // Canvas - reuse acquire poi trigger
++                    };
++                    // Paper start - optimise POI searches
++                    java.util.List<Pair<Holder<PoiType>, BlockPos>> poiPositionsRaw = new java.util.ArrayList<>();
++                    ca.spottedleaf.moonrise.patches.poi_lookup.PoiAccess.findNearestPoiPositions(poiManager, poiType, cacheTest, body.blockPosition(), scanRange.apply(body), (double)((long)SCAN_RANGE * (long)SCAN_RANGE), PoiManager.Occupancy.HAS_SPACE, shouldLoad.apply(body), 5, poiPositionsRaw); // Canvas - configurable scan range and if poi should load
++                    Set<Pair<Holder<PoiType>, BlockPos>> poiPositions = new java.util.HashSet<>(poiPositionsRaw.size());
++                    for (Pair<Holder<PoiType>, BlockPos> pair : poiPositionsRaw) {
++                        if (validPoi.test(level, pair.getSecond())) {
++                            poiPositions.add(pair);
++                        }
++                    }
++                    // Paper end - optimise POI searches
++                    Path path = findPathToPois(body, poiPositions);
++                    if (path != null && path.canReach()) {
++                        BlockPos targetPos = path.getTarget();
++                        poiManager.getType(targetPos).ifPresent(type -> {
++                            poiManager.take(poiType, (t, poiPos) -> poiPos.equals(targetPos), targetPos, 1);
++                            body.getBrain().setMemory(memoryToAcquire, java.util.Optional.of(GlobalPos.of(level.dimension(), targetPos)));
++                            onPoiAcquisitionEvent.ifPresent(event -> level.broadcastEntityEvent(body, event));
++                            batchCache.clear();
++                            level.debugSynchronizers().updatePoi(targetPos);
++                        });
++                    } else {
++                        for (Pair<Holder<PoiType>, BlockPos> p : poiPositions) {
++                            batchCache.computeIfAbsent(p.getSecond().asLong(), key -> new AcquirePoi.JitteredLinearRetry(random, timestamp));
++                        }
++                    }
++
++                    return true;
++                }, readToAcquire);
++            }
++        );
+         return memoryToAcquire == memoryToValidate
+             ? acquirePoi
+-            : BehaviorBuilder.create(i -> i.group(i.absent(memoryToValidate)).apply(i, toValidate -> acquirePoi));
++            : BehaviorBuilder.canvas$timed(window, i -> i.group(i.absent(memoryToValidate)).apply(i, toValidate -> acquirePoi));
++        // Canvas end - skip redundant AI checks
+     }
+ 
+     public static @Nullable Path findPathToPois(final Mob body, final Set<Pair<Holder<PoiType>, BlockPos>> pois) {

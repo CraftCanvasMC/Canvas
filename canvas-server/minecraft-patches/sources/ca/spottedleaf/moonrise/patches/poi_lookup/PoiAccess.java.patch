@@ -1,0 +1,614 @@
+--- a/ca/spottedleaf/moonrise/patches/poi_lookup/PoiAccess.java
++++ b/ca/spottedleaf/moonrise/patches/poi_lookup/PoiAccess.java
+@@ -29,6 +_,101 @@
+  */
+ public final class PoiAccess {
+ 
++    // Canvas start - reuse POI queues across searches
++    // Reuse the queue for small searches. A predicate can start another search, so it needs its own queue.
++    // Visit sections in the same order since predicates can have side effects.
++    private static final class SectionFrontier implements AutoCloseable {
++        private static final ThreadLocal<SectionFrontier> FREE = new ThreadLocal<>();
++        private final short[] order;
++        private final long[] visited;
++        private final LongArrayFIFOQueue fallback;
++        private final LongOpenHashSet fallbackSeen;
++        private int originX, originY, originZ, head, tail, current;
++
++        private SectionFrontier(final boolean dense) {
++            this.order = dense ? new short[8192] : null;
++            this.visited = dense ? new long[128] : null;
++            this.fallback = dense ? null : new LongArrayFIFOQueue();
++            this.fallbackSeen = dense ? null : new LongOpenHashSet();
++        }
++
++        static SectionFrontier open(final int lx, final int ly, final int lz, final int ux, final int uy, final int uz,
++                                    final int x, final int y, final int z, final long center) {
++            // Leave room for the six neighbors without wrapping a packed coordinate.
++            if (x < lx || x > ux || y < ly || y > uy || z < lz || z > uz
++                    || lx <= -2097152 || ux >= 2097151 || lz <= -2097152 || uz >= 2097151
++                    || ly <= -524288 || uy >= 524287 || ux - lx > 13 || uz - lz > 13 || uy - ly > 29) {
++                SectionFrontier q = new SectionFrontier(false);
++                q.addPacked(center);
++                return q;
++            }
++            SectionFrontier q = FREE.get();
++            if (q == null) {
++                q = new SectionFrontier(true);
++            } else {
++                FREE.set(null);
++                java.util.Arrays.fill(q.visited, 0L);
++            }
++            q.head = q.tail = 0;
++            q.originX = lx - 1;
++            q.originY = ly - 1;
++            q.originZ = lz - 1;
++            q.add((x - q.originX) | ((z - q.originZ) << 4) | ((y - q.originY) << 8));
++            return q;
++        }
++
++        private void add(final int index) {
++            final int word = index >>> 6;
++            final long mask = 1L << index;
++            final long prior = this.visited[word];
++            if ((prior & mask) == 0L) {
++                this.visited[word] = prior | mask;
++                this.order[this.tail++] = (short)index;
++            }
++        }
++
++        private void addPacked(final long key) {
++            if (this.fallbackSeen.add(key)) this.fallback.enqueue(key);
++        }
++
++        boolean isEmpty() {
++            return this.order != null ? this.head == this.tail : this.fallback.isEmpty();
++        }
++
++        long dequeueLong() {
++            if (this.order == null) return this.fallback.dequeueLong();
++            final int index = this.current = this.order[this.head++];
++            return CoordinateUtils.getChunkSectionKey(this.originX + (index & 15), this.originY + (index >>> 8),
++                    this.originZ + ((index >>> 4) & 15));
++        }
++
++        void neighbours(final int x, final int y, final int z) {
++            // Keep the original dz, dx, dy order.
++            if (this.order != null) {
++                final int i = this.current;
++                this.add(i - 16);
++                this.add(i - 1);
++                this.add(i - 256);
++                this.add(i + 256);
++                this.add(i + 1);
++                this.add(i + 16);
++            } else {
++                this.addPacked(CoordinateUtils.getChunkSectionKey(x, y, z - 1));
++                this.addPacked(CoordinateUtils.getChunkSectionKey(x - 1, y, z));
++                this.addPacked(CoordinateUtils.getChunkSectionKey(x, y - 1, z));
++                this.addPacked(CoordinateUtils.getChunkSectionKey(x, y + 1, z));
++                this.addPacked(CoordinateUtils.getChunkSectionKey(x + 1, y, z));
++                this.addPacked(CoordinateUtils.getChunkSectionKey(x, y, z + 1));
++            }
++        }
++
++        @Override
++        public void close() {
++            if (this.order != null) FREE.set(this);
++        }
++    }
++    // Canvas end - reuse POI queues across searches
++
+     public static final boolean LOAD_FOR_SEARCHING = true;
+ 
+     public static int compareDistances(final double d1, final double d2) {
+@@ -116,110 +_,90 @@
+         final int centerZ = sourcePosition.getZ() >> 4;
+         final long centerKey = CoordinateUtils.getChunkSectionKey(centerX, centerY, centerZ);
+ 
+-        final LongArrayFIFOQueue queue = new LongArrayFIFOQueue();
+-        final LongOpenHashSet seen = new LongOpenHashSet();
+-        seen.add(centerKey);
+-        queue.enqueue(centerKey);
+-
+-        while (!queue.isEmpty()) {
+-            final long key = queue.dequeueLong();
+-            final int sectionX = CoordinateUtils.getChunkSectionX(key);
+-            final int sectionY = CoordinateUtils.getChunkSectionY(key);
+-            final int sectionZ = CoordinateUtils.getChunkSectionZ(key);
+-
+-            if (sectionX < lowerX || sectionX > upperX || sectionY < lowerY || sectionY > upperY || sectionZ < lowerZ || sectionZ > upperZ) {
+-                // out of bound chunk
+-                continue;
+-            }
+-
+-            final double sectionDistanceSquared = getSmallestDistanceSquared(
+-                    (double)(sectionX << 4),
+-                    (double)(sectionY << 4),
+-                    (double)(sectionZ << 4),
+-                    (double)((sectionX << 4) | 15),
+-                    (double)((sectionY << 4) | 15),
+-                    (double)((sectionZ << 4) | 15),
+-                    (double)sourcePosition.getX(), (double)sourcePosition.getY(), (double)sourcePosition.getZ()
+-            );
+-            if (sectionDistanceSquared > closestDistanceSquared) {
+-                continue;
+-            }
+-
+-            // queue all neighbours
+-            for (int dz = -1; dz <= 1; ++dz) {
+-                for (int dx = -1; dx <= 1; ++dx) {
+-                    for (int dy = -1; dy <= 1; ++dy) {
+-                        // -1 and 1 have the 1st bit set. so just add up the first bits, and it will tell us how many
+-                        // values are set. we only care about cardinal neighbours, so, we only care if one value is set
+-                        if ((dx & 1) + (dy & 1) + (dz & 1) != 1) {
+-                            continue;
+-                        }
+-
+-                        final int neighbourX = sectionX + dx;
+-                        final int neighbourY = sectionY + dy;
+-                        final int neighbourZ = sectionZ + dz;
+-
+-                        final long neighbourKey = CoordinateUtils.getChunkSectionKey(neighbourX, neighbourY, neighbourZ);
+-                        if (seen.add(neighbourKey)) {
+-                            queue.enqueue(neighbourKey);
+-                        }
+-                    }
+-                }
+-            }
+-
+-            final Optional<PoiSection> poiSectionOptional = load ? poiStorage.getOrLoad(key) : poiStorage.get(key);
+-
+-            if (poiSectionOptional == null || !poiSectionOptional.isPresent()) {
+-                continue;
+-            }
+-
+-            final PoiSection poiSection = poiSectionOptional.get();
+-
+-            final Map<Holder<PoiType>, Set<PoiRecord>> sectionData = poiSection.byType;
+-            if (sectionData.isEmpty()) {
+-                continue;
+-            }
+-
+-            // now we search the section data
+-            for (final Map.Entry<Holder<PoiType>, Set<PoiRecord>> entry : sectionData.entrySet()) {
+-                if (!villagePlaceType.test(entry.getKey())) {
+-                    // filter out by poi type
+-                    continue;
+-                }
+-
+-                // now we can look at the poi data
+-                for (final PoiRecord poiData : entry.getValue()) {
+-                    if (!occupancyFilter.test(poiData)) {
+-                        // filter by occupancy
+-                        continue;
+-                    }
+-
+-                    final BlockPos poiPosition = poiData.getPos();
+-
+-                    if (Math.abs(poiPosition.getX() - sourcePosition.getX()) > range
+-                            || Math.abs(poiPosition.getZ() - sourcePosition.getZ()) > range) {
+-                        // out of range for square radius
+-                        continue;
+-                    }
+-
+-                    // it's important that it's poiPosition.distSqr(source) : the value actually is different IF the values are swapped!
+-                    final double dataRange = poiPosition.distSqr(sourcePosition);
+-
+-                    if (dataRange > closestDistanceSquared) {
+-                        // out of range for distance check
+-                        continue;
+-                    }
+-
+-                    if (predicate != null && !predicate.test(poiData.getPoiType(), poiPosition)) {
+-                        // filter by position
+-                        continue;
+-                    }
+-
+-                    if (dataRange < closestDistanceSquared) {
+-                        closestRecords.clear();
+-                        closestDistanceSquared = dataRange;
+-                    }
+-                    closestRecords.add(poiData);
++        // Canvas start - reuse POI queues across searches
++        try (final SectionFrontier queue = SectionFrontier.open(lowerX, lowerY, lowerZ, upperX, upperY, upperZ,
++                centerX, centerY, centerZ, centerKey)) {
++            while (!queue.isEmpty()) {
++                final long key = queue.dequeueLong();
++                final int sectionX = CoordinateUtils.getChunkSectionX(key);
++                final int sectionY = CoordinateUtils.getChunkSectionY(key);
++                final int sectionZ = CoordinateUtils.getChunkSectionZ(key);
++
++                if (sectionX < lowerX || sectionX > upperX || sectionY < lowerY || sectionY > upperY || sectionZ < lowerZ || sectionZ > upperZ) {
++                    // out of bound chunk
++                    continue;
++                }
++
++                final double sectionDistanceSquared = getSmallestDistanceSquared(
++                        (double)(sectionX << 4),
++                        (double)(sectionY << 4),
++                        (double)(sectionZ << 4),
++                        (double)((sectionX << 4) | 15),
++                        (double)((sectionY << 4) | 15),
++                        (double)((sectionZ << 4) | 15),
++                        (double)sourcePosition.getX(), (double)sourcePosition.getY(), (double)sourcePosition.getZ()
++                );
++                if (sectionDistanceSquared > closestDistanceSquared) {
++                    continue;
++                }
++
++                queue.neighbours(sectionX, sectionY, sectionZ);
++
++                final Optional<PoiSection> poiSectionOptional = load ? poiStorage.getOrLoad(key) : poiStorage.get(key);
++
++                if (poiSectionOptional == null || !poiSectionOptional.isPresent()) {
++                    continue;
++                }
++
++                final PoiSection poiSection = poiSectionOptional.get();
++
++                final Map<Holder<PoiType>, Set<PoiRecord>> sectionData = poiSection.byType;
++                if (sectionData.isEmpty()) {
++                    continue;
++                }
++
++                // now we search the section data
++                for (final Map.Entry<Holder<PoiType>, Set<PoiRecord>> entry : sectionData.entrySet()) {
++                    if (!villagePlaceType.test(entry.getKey())) {
++                        // filter out by poi type
++                        continue;
++                    }
++
++                    // now we can look at the poi data
++                    for (final PoiRecord poiData : entry.getValue()) {
++                        if (!occupancyFilter.test(poiData)) {
++                            // filter by occupancy
++                            continue;
++                        }
++
++                        final BlockPos poiPosition = poiData.getPos();
++
++                        if (Math.abs(poiPosition.getX() - sourcePosition.getX()) > range
++                                || Math.abs(poiPosition.getZ() - sourcePosition.getZ()) > range) {
++                            // out of range for square radius
++                            continue;
++                        }
++
++                        // it's important that it's poiPosition.distSqr(source) : the value actually is different IF the values are swapped!
++                        final double dataRange = poiPosition.distSqr(sourcePosition);
++
++                        if (dataRange > closestDistanceSquared) {
++                            // out of range for distance check
++                            continue;
++                        }
++
++                        if (predicate != null && !predicate.test(poiData.getPoiType(), poiPosition)) {
++                            // filter by position
++                            continue;
++                        }
++
++                        if (dataRange < closestDistanceSquared) {
++                            closestRecords.clear();
++                            closestDistanceSquared = dataRange;
++                        }
++                        closestRecords.add(poiData);
++                    }
++        // Canvas end - reuse POI queues across searches
+                 }
+             }
+         }
+@@ -466,6 +_,39 @@
+ 
+     // Canvas end - optimize nearest poi search
+     // finds the closest `max` poi entries.
++    // Canvas start - reuse POI queues across searches
++    // The usual search fits in 7x7x7 sections. The radius only gets smaller, so we can skip
++    // sections outside it without changing the order predicates run in.
++    private static final class Radius48 {
++        private static final int[] ORDER = new int[7 * 7 * 7];
++        private static final int[] DISTANCE = new int[7 * 16];
++
++        static {
++            // Build the order once. This doesn't load any sections.
++            int count = 0;
++            try (final SectionFrontier queue = SectionFrontier.open(-3, -3, -3, 3, 3, 3, 0, 0, 0, 0L)) {
++                while (!queue.isEmpty()) {
++                    final long key = queue.dequeueLong();
++                    final int x = CoordinateUtils.getChunkSectionX(key);
++                    final int y = CoordinateUtils.getChunkSectionY(key);
++                    final int z = CoordinateUtils.getChunkSectionZ(key);
++                    if (Math.max(Math.max(Math.abs(x), Math.abs(y)), Math.abs(z)) > 3) continue;
++                    ORDER[count++] = (x + 3) | ((y + 3) << 3) | ((z + 3) << 6);
++                    queue.neighbours(x, y, z);
++                }
++            }
++            if (count != ORDER.length) throw new IllegalStateException("Incomplete section order");
++            for (int i = 0; i < 7; ++i) {
++                for (int p = 0; p < 16; ++p) {
++                    final int delta = (i - 3) * 16 - p;
++                    final int distance = delta > 0 ? delta : Math.min(delta + 15, 0);
++                    DISTANCE[i + p * 7] = distance * distance;
++                }
++            }
++        }
++    }
++    // Canvas end - reuse POI queues across searches
++
+     public static void findNearestPoiRecords(final PoiManager poiStorage,
+                                              final Predicate<Holder<PoiType>> villagePlaceType,
+                                              // position predicate must not modify chunk POI
+@@ -500,139 +_,141 @@
+         final int centerZ = sourcePosition.getZ() >> 4;
+         final long centerKey = CoordinateUtils.getChunkSectionKey(centerX, centerY, centerZ);
+ 
+-        final LongArrayFIFOQueue queue = new LongArrayFIFOQueue();
+-        final LongOpenHashSet seen = new LongOpenHashSet();
+-        seen.add(centerKey);
+-        queue.enqueue(centerKey);
+-
+-        while (!queue.isEmpty()) {
+-            final long key = queue.dequeueLong();
+-            final int sectionX = CoordinateUtils.getChunkSectionX(key);
+-            final int sectionY = CoordinateUtils.getChunkSectionY(key);
+-            final int sectionZ = CoordinateUtils.getChunkSectionZ(key);
+-
+-            if (sectionX < lowerX || sectionX > upperX || sectionY < lowerY || sectionY > upperY || sectionZ < lowerZ || sectionZ > upperZ) {
+-                // out of bound chunk
+-                continue;
+-            }
+-
+-            final double sectionDistanceSquared = getSmallestDistanceSquared(
+-                    (double)(sectionX << 4),
+-                    (double)(sectionY << 4),
+-                    (double)(sectionZ << 4),
+-                    (double)((sectionX << 4) | 15),
+-                    (double)((sectionY << 4) | 15),
+-                    (double)((sectionZ << 4) | 15),
+-                    (double)sourcePosition.getX(), (double)sourcePosition.getY(), (double)sourcePosition.getZ()
+-            );
+-
+-            if (sectionDistanceSquared > (totalRecords >= max ? furthestDistanceSquared : maxDistanceSquared)) {
+-                continue;
+-            }
+-
+-            // queue all neighbours
+-            for (int dz = -1; dz <= 1; ++dz) {
+-                for (int dx = -1; dx <= 1; ++dx) {
+-                    for (int dy = -1; dy <= 1; ++dy) {
+-                        // -1 and 1 have the 1st bit set. so just add up the first bits, and it will tell us how many
+-                        // values are set. we only care about cardinal neighbours, so, we only care if one value is set
+-                        if ((dx & 1) + (dy & 1) + (dz & 1) != 1) {
+-                            continue;
+-                        }
+-
+-                        final int neighbourX = sectionX + dx;
+-                        final int neighbourY = sectionY + dy;
+-                        final int neighbourZ = sectionZ + dz;
+-
+-                        final long neighbourKey = CoordinateUtils.getChunkSectionKey(neighbourX, neighbourY, neighbourZ);
+-                        if (seen.add(neighbourKey)) {
+-                            queue.enqueue(neighbourKey);
+-                        }
+-                    }
+-                }
+-            }
+-
+-            final Optional<PoiSection> poiSectionOptional = load ? poiStorage.getOrLoad(key) : poiStorage.get(key);
+-
+-            if (poiSectionOptional == null || !poiSectionOptional.isPresent()) {
+-                continue;
+-            }
+-
+-            final PoiSection poiSection = poiSectionOptional.get();
+-
+-            final Map<Holder<PoiType>, Set<PoiRecord>> sectionData = poiSection.byType;
+-            if (sectionData.isEmpty()) {
+-                continue;
+-            }
+-
+-            // now we search the section data
+-            for (final Map.Entry<Holder<PoiType>, Set<PoiRecord>> entry : sectionData.entrySet()) {
+-                if (!villagePlaceType.test(entry.getKey())) {
+-                    // filter out by poi type
+-                    continue;
+-                }
+-
+-                // now we can look at the poi data
+-                for (final PoiRecord poiData : entry.getValue()) {
+-                    if (!occupancyFilter.test(poiData)) {
+-                        // filter by occupancy
+-                        continue;
+-                    }
+-
+-                    final BlockPos poiPosition = poiData.getPos();
+-
+-                    if (Math.abs(poiPosition.getX() - sourcePosition.getX()) > range
+-                            || Math.abs(poiPosition.getZ() - sourcePosition.getZ()) > range) {
+-                        // out of range for square radius
+-                        continue;
+-                    }
+-
+-                    // it's important that it's poiPosition.distSqr(source) : the value actually is different IF the values are swapped!
+-                    final double dataRange = poiPosition.distSqr(sourcePosition);
+-
+-                    if (dataRange > maxDistanceSquared) {
+-                        // out of range for distance check
+-                        continue;
+-                    }
+-
+-                    if (dataRange > furthestDistanceSquared && totalRecords >= max) {
+-                        // out of range for distance check
+-                        continue;
+-                    }
+-
+-                    if (positionPredicate != null && !positionPredicate.test(poiPosition)) {
+-                        // filter by position
+-                        continue;
+-                    }
+-
+-                    if (dataRange > furthestDistanceSquared) {
+-                        // we know totalRecords < max, so this entry is now our furthest
+-                        furthestDistanceSquared = dataRange;
+-                    }
+-
+-                    closestRecords.computeIfAbsent(dataRange, (final double unused) -> {
+-                        return new ArrayList<>();
+-                    }).add(poiData);
+-
+-                    if (++totalRecords >= max) {
+-                        if (closestRecords.size() >= 2) {
+-                            int entriesInClosest = 0;
+-                            final Iterator<Double2ObjectMap.Entry<List<PoiRecord>>> iterator = closestRecords.double2ObjectEntrySet().iterator();
+-                            double nextFurthestDistanceSquared = 0.0;
+-
+-                            for (int i = 0, len = closestRecords.size() - 1; i < len; ++i) {
+-                                final Double2ObjectMap.Entry<List<PoiRecord>> recordEntry = iterator.next();
+-                                entriesInClosest += recordEntry.getValue().size();
+-                                nextFurthestDistanceSquared = recordEntry.getDoubleKey();
+-                            }
+-
+-                            if (entriesInClosest >= max) {
+-                                // the last set of entries at range wont even be considered for sure... nuke em
+-                                final Double2ObjectMap.Entry<List<PoiRecord>> recordEntry = iterator.next();
+-                                totalRecords -= recordEntry.getValue().size();
+-                                iterator.remove();
+-
+-                                furthestDistanceSquared = nextFurthestDistanceSquared;
++        // Canvas start - reuse POI queues across searches
++        try (final SectionFrontier queue = SectionFrontier.open(lowerX, lowerY, lowerZ, upperX, upperY, upperZ,
++                centerX, centerY, centerZ, centerKey)) {
++            final boolean ordered = max > 0 && range == 48 && maxDistanceSquared == 2304.0
++                && sourcePosition.getClass() == BlockPos.class && queue.order != null
++                && centerY == (sourcePosition.getY() >> 4)
++                && centerX - 3 == lowerX && centerX + 3 == upperX
++                && centerZ - 3 == lowerZ && centerZ + 3 == upperZ;
++            final int ax = ordered ? (sourcePosition.getX() & 15) * 7 : 0;
++            final int ay = ordered ? (sourcePosition.getY() & 15) * 7 : 0;
++            final int az = ordered ? (sourcePosition.getZ() & 15) * 7 : 0;
++            int cursor = 0;
++            while (ordered ? cursor < Radius48.ORDER.length : !queue.isEmpty()) {
++                final long key;
++                if (ordered) {
++                    final int entry = Radius48.ORDER[cursor++];
++                    final int x = entry & 7;
++                    final int y = (entry >>> 3) & 7;
++                    final int z = entry >>> 6;
++                    final int sectionY = centerY - 3 + y;
++                    if (sectionY < lowerY || sectionY > upperY) continue;
++                    final int distance = Radius48.DISTANCE[ax + x] + Radius48.DISTANCE[ay + y] + Radius48.DISTANCE[az + z];
++                    if (distance > (totalRecords >= max ? furthestDistanceSquared : maxDistanceSquared)) continue;
++                    key = CoordinateUtils.getChunkSectionKey(centerX - 3 + x, sectionY, centerZ - 3 + z);
++                } else {
++                    key = queue.dequeueLong();
++                    final int sectionX = CoordinateUtils.getChunkSectionX(key);
++                    final int sectionY = CoordinateUtils.getChunkSectionY(key);
++                    final int sectionZ = CoordinateUtils.getChunkSectionZ(key);
++
++                    if (sectionX < lowerX || sectionX > upperX || sectionY < lowerY || sectionY > upperY || sectionZ < lowerZ || sectionZ > upperZ) {
++                        // out of bound chunk
++                        continue;
++                    }
++
++                    final double sectionDistanceSquared = getSmallestDistanceSquared(
++                            (double)(sectionX << 4),
++                            (double)(sectionY << 4),
++                            (double)(sectionZ << 4),
++                            (double)((sectionX << 4) | 15),
++                            (double)((sectionY << 4) | 15),
++                            (double)((sectionZ << 4) | 15),
++                            (double)sourcePosition.getX(), (double)sourcePosition.getY(), (double)sourcePosition.getZ()
++                    );
++
++                    if (sectionDistanceSquared > (totalRecords >= max ? furthestDistanceSquared : maxDistanceSquared)) {
++                        continue;
++                    }
++
++                    queue.neighbours(sectionX, sectionY, sectionZ);
++                }
++
++                final Optional<PoiSection> poiSectionOptional = load ? poiStorage.getOrLoad(key) : poiStorage.get(key);
++
++                if (poiSectionOptional == null || !poiSectionOptional.isPresent()) {
++                    continue;
++                }
++
++                final PoiSection poiSection = poiSectionOptional.get();
++
++                final Map<Holder<PoiType>, Set<PoiRecord>> sectionData = poiSection.byType;
++                if (sectionData.isEmpty()) {
++                    continue;
++                }
++
++                // now we search the section data
++                for (final Map.Entry<Holder<PoiType>, Set<PoiRecord>> entry : sectionData.entrySet()) {
++                    if (!villagePlaceType.test(entry.getKey())) {
++                        // filter out by poi type
++                        continue;
++                    }
++
++                    // now we can look at the poi data
++                    for (final PoiRecord poiData : entry.getValue()) {
++                        if (!occupancyFilter.test(poiData)) {
++                            // filter by occupancy
++                            continue;
++                        }
++
++                        final BlockPos poiPosition = poiData.getPos();
++
++                        if (Math.abs(poiPosition.getX() - sourcePosition.getX()) > range
++                                || Math.abs(poiPosition.getZ() - sourcePosition.getZ()) > range) {
++                            // out of range for square radius
++                            continue;
++                        }
++
++                        // it's important that it's poiPosition.distSqr(source) : the value actually is different IF the values are swapped!
++                        final double dataRange = poiPosition.distSqr(sourcePosition);
++
++                        if (dataRange > maxDistanceSquared) {
++                            // out of range for distance check
++                            continue;
++                        }
++
++                        if (dataRange > furthestDistanceSquared && totalRecords >= max) {
++                            // out of range for distance check
++                            continue;
++                        }
++
++                        if (positionPredicate != null && !positionPredicate.test(poiPosition)) {
++                            // filter by position
++                            continue;
++                        }
++
++                        if (dataRange > furthestDistanceSquared) {
++                            // we know totalRecords < max, so this entry is now our furthest
++                            furthestDistanceSquared = dataRange;
++                        }
++
++                        closestRecords.computeIfAbsent(dataRange, (final double unused) -> {
++                            return new ArrayList<>();
++                        }).add(poiData);
++
++                        if (++totalRecords >= max) {
++                            if (closestRecords.size() >= 2) {
++                                int entriesInClosest = 0;
++                                final Iterator<Double2ObjectMap.Entry<List<PoiRecord>>> iterator = closestRecords.double2ObjectEntrySet().iterator();
++                                double nextFurthestDistanceSquared = 0.0;
++
++                                for (int i = 0, len = closestRecords.size() - 1; i < len; ++i) {
++                                    final Double2ObjectMap.Entry<List<PoiRecord>> recordEntry = iterator.next();
++                                    entriesInClosest += recordEntry.getValue().size();
++                                    nextFurthestDistanceSquared = recordEntry.getDoubleKey();
++                                }
++
++                                if (entriesInClosest >= max) {
++                                    // the last set of entries at range wont even be considered for sure... nuke em
++                                    final Double2ObjectMap.Entry<List<PoiRecord>> recordEntry = iterator.next();
++                                    totalRecords -= recordEntry.getValue().size();
++                                    iterator.remove();
++
++                                    furthestDistanceSquared = nextFurthestDistanceSquared;
++                                }
++        // Canvas end - reuse POI queues across searches
+                             }
+                         }
+                     }

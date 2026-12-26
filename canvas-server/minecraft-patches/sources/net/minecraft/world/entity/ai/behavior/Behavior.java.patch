@@ -1,23 +1,69 @@
 --- a/net/minecraft/world/entity/ai/behavior/Behavior.java
 +++ b/net/minecraft/world/entity/ai/behavior/Behavior.java
-@@ -16,6 +_,8 @@
+@@ -15,7 +_,23 @@
+     private long endTimestamp;
      private final int minDuration;
      private final int maxDuration;
++    // Canvas start - speed up brain memory and behavior lookups
++    // Cache the class name. The rate can change on reload or in another world.
++    private static final ClassValue<String> CONFIG_KEYS = new ClassValue<>() {
++        @Override
++        protected String computeValue(final Class<?> type) {
++            String key = type.getName();
++            int lastSeparator = key.lastIndexOf('.');
++            if (lastSeparator != -1) {
++                key = key.substring(lastSeparator + 1);
++            }
++            return key.toLowerCase(java.util.Locale.ROOT);
++        }
++    };
++    // Canvas end - speed up brain memory and behavior lookups
      private final String configKey; // Paper - configurable behavior tick rate and timings
 +    private long lithium$cachedMemoryModCount = -1; // Canvas - optimize brain
 +    private boolean lithium$cachedHasRequiredMemoryState; // Canvas - optimize brain
  
      public Behavior(final Map<MemoryModuleType<?>, MemoryStatus> entryCondition) {
          this(entryCondition, DEFAULT_DURATION);
-@@ -28,7 +_,7 @@
+@@ -28,14 +_,9 @@
      public Behavior(final Map<MemoryModuleType<?>, MemoryStatus> entryCondition, final int minDuration, final int maxDuration) {
          this.minDuration = minDuration;
          this.maxDuration = maxDuration;
 -        this.entryCondition = entryCondition;
 +        this.entryCondition = new it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap<>(entryCondition); // Canvas - optimize brain
          // Paper start - configurable behavior tick rate and timings
-         String key = this.getClass().getName();
-         int lastSeparator = key.lastIndexOf('.');
+-        String key = this.getClass().getName();
+-        int lastSeparator = key.lastIndexOf('.');
+-        if (lastSeparator != -1) {
+-            key = key.substring(lastSeparator + 1);
+-        }
+-        this.configKey = key.toLowerCase(java.util.Locale.ROOT);
++        this.configKey = CONFIG_KEYS.get(this.getClass()); // Canvas - speed up brain memory and behavior lookups
+         // Paper end - configurable behavior tick rate and timings
+     }
+ 
+@@ -49,10 +_,21 @@
+         return this.entryCondition.keySet();
+     }
+ 
++    // Canvas start - speed up brain memory and behavior lookups
++    private @org.jspecify.annotations.Nullable Integer configuredRate(
++            final com.google.common.collect.Table<net.minecraft.world.entity.EntityType<?>, String, Integer> rates,
++            final net.minecraft.world.entity.EntityType<?> type) {
++        // With one row we can cheaply rule out a missing column. Check again on the next lookup in case the config changed.
++        if (rates.getClass() == com.google.common.collect.HashBasedTable.class
++                && rates.rowKeySet().size() <= 1 && !rates.containsColumn(this.configKey)) return null;
++        return rates.get(type, this.configKey);
++    }
++
+     @Override
+     public final boolean tryStart(final ServerLevel level, final E body, final long timestamp) {
+         // Paper start - configurable behavior tick rate and timings
+-        int tickRate = java.util.Objects.requireNonNullElse(level.paperConfig().tickRates.behavior.get(body.getType(), this.configKey), -1);
++        int tickRate = java.util.Objects.requireNonNullElse(this.configuredRate(level.paperConfig().tickRates.behavior, body.getType()), -1);
++    // Canvas end - speed up brain memory and behavior lookups
+         if (tickRate > -1 && timestamp < this.endTimestamp + tickRate) {
+             return false;
+         }
 @@ -110,15 +_,24 @@
      }
  

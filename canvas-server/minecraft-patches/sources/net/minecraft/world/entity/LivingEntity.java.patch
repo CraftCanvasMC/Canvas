@@ -76,6 +76,20 @@
      }
  
      // Paper start - Extend dropItem API
+@@ -940,7 +_,12 @@
+             }
+             } // Paper - The sleeping pos will always also set the actual pos, so a desync suggests something is wrong
+         }, this::clearSleepingPos);
+-        input.read("Brain", Brain.Packed.CODEC).ifPresent(packedBrain -> this.brain = this.makeBrain(packedBrain));
++        // Canvas start - recheck job sites when the brain changes
++        input.read("Brain", Brain.Packed.CODEC).ifPresent(packedBrain -> {
++            this.brain = this.makeBrain(packedBrain);
++            if (this.getClass() == net.minecraft.world.entity.npc.villager.Villager.class) Brain.canvas$invalidateJobClaims();
++        });
++        // Canvas end - recheck job sites when the brain changes
+         this.lastHurtByPlayer = EntityReference.read(input, "last_hurt_by_player");
+         this.lastHurtByPlayerMemoryTime = input.getIntOr("last_hurt_by_player_memory_time", 0);
+         this.lastHurtByMob = EntityReference.read(input, "last_hurt_by_mob");
 @@ -949,6 +_,7 @@
          this.locatorBarIcon = input.read("locator_bar_icon", Waypoint.Icon.CODEC).orElseGet(Waypoint.Icon::new);
          this.currentImpulseContextResetGraceTime = input.getIntOr("current_impulse_context_reset_grace_time", 0);
@@ -119,6 +133,32 @@
      }
  
      private void updateGlowingStatus() {
+@@ -1970,9 +_,25 @@
+         }
+     }
+ 
++    // Canvas start - invalidate villager scans on health changes
++    public final boolean canvas$ordinaryHealthRead() {
++        final SynchedEntityData.DataItem<Float> entry = this.entityData.getItem(DATA_HEALTH_ID);
++        return entry != null && entry.getClass() == SynchedEntityData.DataItem.class;
++    }
++
++    public final boolean canvas$watchLivingVillager() {
++        if (this.getClass() != net.minecraft.world.entity.npc.villager.Villager.class || this.dead || this.isRemoved()) {
++            return false;
++        }
++        final SynchedEntityData.DataItem<Float> entry = this.entityData.getItem(DATA_HEALTH_ID);
++        return entry != null && entry.canvas$watchPositive();
++    }
++
+     protected void handleKillingBlow() {
+         this.dead = true;
++        if (this instanceof net.minecraft.world.entity.npc.villager.Villager villager) villager.canvas$forgetLivingSection();
+     }
++    // Canvas end - invalidate villager scans on health changes
+ 
+     protected void createWitherRose(final @Nullable LivingEntity killer) {
+         if (this.level() instanceof ServerLevel serverLevel) {
 @@ -2275,7 +_,7 @@
  
      @Override
@@ -189,6 +229,213 @@
          if (!pushableEntities.isEmpty()) {
              if (this.level() instanceof ServerLevel serverLevel) {
                  // Paper - don't run getEntities if we're not going to use its result; moved up
+@@ -4075,6 +_,181 @@
+         }
+     }
+ 
++    // Canvas start - avoid building hit results for villager sight checks
++    // Villagers only need to know if the ray hit anything. Keep fastClip's traversal and tie order.
++    // Custom shapes still need to see the same context and endpoints.
++    private static boolean canvas$villagerSight(final Level level, final LivingEntity observer, final boolean descending,
++            final double bottom, final ItemStack held,
++            final double fromX, final double fromY, final double fromZ, final double toX, final double toY, final double toZ) {
++        net.minecraft.world.phys.shapes.CollisionContext context = null;
++        Vec3 from = null, to = null;
++        final double adjX = ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.COLLISION_EPSILON * (fromX - toX);
++        final double adjY = ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.COLLISION_EPSILON * (fromY - toY);
++        final double adjZ = ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.COLLISION_EPSILON * (fromZ - toZ);
++
++        if (adjX == 0.0 && adjY == 0.0 && adjZ == 0.0) {
++            return true;
++        }
++
++        final double toXAdj = toX - adjX;
++        final double toYAdj = toY - adjY;
++        final double toZAdj = toZ - adjZ;
++        final double fromXAdj = fromX + adjX;
++        final double fromYAdj = fromY + adjY;
++        final double fromZAdj = fromZ + adjZ;
++
++        int currX = Mth.floor(fromXAdj);
++        int currY = Mth.floor(fromYAdj);
++        int currZ = Mth.floor(fromZAdj);
++
++        BlockPos.MutableBlockPos currPos = null;
++
++        final double diffX = toXAdj - fromXAdj;
++        final double diffY = toYAdj - fromYAdj;
++        final double diffZ = toZAdj - fromZAdj;
++
++        final double dxDouble = Math.signum(diffX);
++        final double dyDouble = Math.signum(diffY);
++        final double dzDouble = Math.signum(diffZ);
++
++        final int dx = (int)dxDouble;
++        final int dy = (int)dyDouble;
++        final int dz = (int)dzDouble;
++
++        final double normalizedDiffX = diffX == 0.0 ? Double.MAX_VALUE : dxDouble / diffX;
++        final double normalizedDiffY = diffY == 0.0 ? Double.MAX_VALUE : dyDouble / diffY;
++        final double normalizedDiffZ = diffZ == 0.0 ? Double.MAX_VALUE : dzDouble / diffZ;
++
++        double normalizedCurrX = normalizedDiffX * (diffX > 0.0 ? (1.0 - Mth.frac(fromXAdj)) : Mth.frac(fromXAdj));
++        double normalizedCurrY = normalizedDiffY * (diffY > 0.0 ? (1.0 - Mth.frac(fromYAdj)) : Mth.frac(fromYAdj));
++        double normalizedCurrZ = normalizedDiffZ * (diffZ > 0.0 ? (1.0 - Mth.frac(fromZAdj)) : Mth.frac(fromZAdj));
++
++        net.minecraft.world.level.chunk.LevelChunkSection[] lastChunk = null;
++        net.minecraft.world.level.chunk.PalettedContainer<net.minecraft.world.level.block.state.BlockState> lastSection = null;
++        int lastChunkX = Integer.MIN_VALUE;
++        int lastChunkY = Integer.MIN_VALUE;
++        int lastChunkZ = Integer.MIN_VALUE;
++
++        final int minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection(level);
++
++        for (;;) {
++            // A shape can hold onto the cursor, so we still have to move it through air.
++            if (currPos != null) currPos.set(currX, currY, currZ);
++
++            final int newChunkX = currX >> 4;
++            final int newChunkY = currY >> 4;
++            final int newChunkZ = currZ >> 4;
++
++            final int chunkDiff = ((newChunkX ^ lastChunkX) | (newChunkZ ^ lastChunkZ));
++            final int chunkYDiff = newChunkY ^ lastChunkY;
++
++            if ((chunkDiff | chunkYDiff) != 0) {
++                if (chunkDiff != 0) {
++                    final net.minecraft.world.level.chunk.LevelChunk chunk = level.getChunkIfLoaded(newChunkX, newChunkZ);
++                    if (chunk == null) return true;
++                    lastChunk = chunk.getSections();
++                }
++                final int sectionY = newChunkY - minSection;
++                lastSection = sectionY >= 0 && sectionY < lastChunk.length ? lastChunk[sectionY].getStates() : null;
++
++                lastChunkX = newChunkX;
++                lastChunkY = newChunkY;
++                lastChunkZ = newChunkZ;
++            }
++
++            final BlockState blockState;
++            if (lastSection != null && !(blockState = lastSection.get((currX & 15) | ((currZ & 15) << 4) | ((currY & 15) << (4+4)))).isAir()) {
++                if (currPos == null) {
++                    currPos = new BlockPos.MutableBlockPos();
++                    currPos.set(currX, currY, currZ);
++                }
++                if (context == null) context = net.minecraft.world.phys.shapes.EntityCollisionContext.canvas$forSight(observer, descending, bottom, held);
++                final VoxelShape shape = ClipContext.Block.COLLIDER.get(blockState, level, currPos, context);
++                if (!shape.isEmpty()) {
++                    final AABB box;
++                    if (canvas$ordinaryOccluder(blockState, shape) && (box = shape.moonrise$getSingleAABBRepresentation()) != null
++                            && box.getClass() == AABB.class) {
++                        if (canvas$singleHit(box, currX, currY, currZ, fromX, fromY, fromZ, toX, toY, toZ)) return false;
++                    } else {
++                        if (from == null) {
++                            from = new Vec3(fromX, fromY, fromZ);
++                            to = new Vec3(toX, toY, toZ);
++                        }
++                        final net.minecraft.world.phys.BlockHitResult hit = level.clipWithInteractionOverride(from, to, currPos, shape, blockState);
++                        if (hit != null) return hit.getType() == HitResult.Type.MISS;
++                    }
++                }
++            } // else: usually fall here
++
++            if (normalizedCurrX > 1.0 && normalizedCurrY > 1.0 && normalizedCurrZ > 1.0) {
++                return true;
++            }
++
++            // inc the smallest normalized coordinate
++
++            if (normalizedCurrX < normalizedCurrY) {
++                if (normalizedCurrX < normalizedCurrZ) {
++                    currX += dx;
++                    normalizedCurrX += normalizedDiffX;
++                } else {
++                    // x < y && x >= z <--> z < y && z <= x
++                    currZ += dz;
++                    normalizedCurrZ += normalizedDiffZ;
++                }
++            } else if (normalizedCurrY < normalizedCurrZ) {
++                // y <= x && y < z
++                currY += dy;
++                normalizedCurrY += normalizedDiffY;
++            } else {
++                // y <= x && z <= y <--> z <= y && z <= x
++                currZ += dz;
++                normalizedCurrZ += normalizedDiffZ;
++            }
++        }
++    }
++
++    // These blocks have an empty interaction shape. Anything else goes through clipWithInteractionOverride.
++    private static boolean canvas$ordinaryOccluder(final BlockState state, final VoxelShape shape) {
++        if (state.getClass() != BlockState.class
++                || (shape.getClass() != net.minecraft.world.phys.shapes.CubeVoxelShape.class
++                    && shape.getClass() != net.minecraft.world.phys.shapes.ArrayVoxelShape.class)) return false;
++        final Class<?> type = state.getBlock().getClass();
++        return type == net.minecraft.world.level.block.Block.class
++            || type == net.minecraft.world.level.block.TransparentBlock.class
++            || type == net.minecraft.world.level.block.StainedGlassBlock.class
++            || type == net.minecraft.world.level.block.TintedGlassBlock.class
++            || type == net.minecraft.world.level.block.RotatedPillarBlock.class
++            || type == net.minecraft.world.level.block.SlabBlock.class;
++    }
++
++    // Keep VoxelShape.clip's epsilon and 0.001 offset. Any hit strictly between the endpoints
++    // works here since we don't need the face or hit position.
++    private static boolean canvas$singleHit(final AABB box, final int x, final int y, final int z,
++            final double fx, final double fy, final double fz, final double tx, final double ty, final double tz) {
++        final double dx = tx - fx, dy = ty - fy, dz = tz - fz;
++        if (dx * dx + dy * dy + dz * dz < ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.COLLISION_EPSILON) return false;
++        if (box.contains((fx + dx * 0.001) - x, (fy + dy * 0.001) - y, (fz + dz * 0.001) - z)) return true;
++        final double x0 = box.minX + x, y0 = box.minY + y, z0 = box.minZ + z;
++        final double x1 = box.maxX + x, y1 = box.maxY + y, z1 = box.maxZ + z;
++        return canvas$face(dx, dy, dz, fx, fy, fz, x0, x1, y0, y1, z0, z1)
++            || canvas$face(dy, dz, dx, fy, fz, fx, y0, y1, z0, z1, x0, x1)
++            || canvas$face(dz, dx, dy, fz, fx, fy, z0, z1, x0, x1, y0, y1);
++    }
++
++    private static boolean canvas$face(final double da, final double db, final double dc,
++            final double a, final double b, final double c, final double a0, final double a1,
++            final double b0, final double b1, final double c0, final double c1) {
++        final double face;
++        if (da > 1.0E-7) face = a0;
++        else if (da < -1.0E-7) face = a1;
++        else return false;
++        final double t = (face - a) / da;
++        if (!(0.0 < t && t < 1.0)) return false;
++        final double pb = b + t * db, pc = c + t * dc;
++        return b0 - 1.0E-7 < pb && pb < b1 + 1.0E-7 && c0 - 1.0E-7 < pc && pc < c1 + 1.0E-7;
++    }
++    // Canvas end - avoid building hit results for villager sight checks
++
+     public boolean hasLineOfSight(final Entity target) {
+         return this.hasLineOfSight(target, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, target.getEyeY());
+     }
+@@ -4084,6 +_,24 @@
+     ) {
+         if (target.level() != this.level()) {
+             return false;
++        // Canvas start - avoid building hit results for villager sight checks
++        }
++
++        if (this.getClass() == net.minecraft.world.entity.npc.villager.Villager.class
++                && blockCollidingContext == ClipContext.Block.COLLIDER && fluidCollidingContext == ClipContext.Fluid.NONE) {
++            final double fx = this.getX(), fy = this.getEyeY(), fz = this.getZ();
++            final double tx = target.getX(), tz = target.getZ();
++            final double dx = fx - tx, dy = fy - eyeHeight, dz = fz - tz;
++            if (dx * dx + dy * dy + dz * dz > Mth.square(128.0)) return false;
++            final Level world = this.level();
++            if (world != null && world.getClass() == ServerLevel.class) {
++                // Read these before the first chunk lookup, just like CollisionContext.of does for villagers.
++                return canvas$villagerSight(world, this, this.isDescending(), this.getY(), this.getMainHandItem(),
++                    fx, fy, fz, tx, eyeHeight, tz);
++            }
++            return world.clip(new ClipContext(new Vec3(fx, fy, fz), new Vec3(tx, eyeHeight, tz), blockCollidingContext, fluidCollidingContext, this))
++                .getType() == HitResult.Type.MISS;
++        // Canvas end - avoid building hit results for villager sight checks
+         }
+ 
+         Vec3 from = new Vec3(this.getX(), this.getEyeY(), this.getZ());
 @@ -4123,6 +_,7 @@
  
      @Override

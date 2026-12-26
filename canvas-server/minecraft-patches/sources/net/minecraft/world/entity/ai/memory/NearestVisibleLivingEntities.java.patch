@@ -1,8 +1,168 @@
 --- a/net/minecraft/world/entity/ai/memory/NearestVisibleLivingEntities.java
 +++ b/net/minecraft/world/entity/ai/memory/NearestVisibleLivingEntities.java
-@@ -38,11 +_,26 @@
+@@ -23,26 +_,183 @@
+ 
+     public NearestVisibleLivingEntities(final ServerLevel level, final LivingEntity body, final List<LivingEntity> livingEntities) {
+         this.nearbyEntities = livingEntities;
+-        Object2BooleanOpenHashMap<LivingEntity> cache = new Object2BooleanOpenHashMap<>(livingEntities.size());
+-        Predicate<LivingEntity> targetTest = targetEntity -> Sensor.isEntityTargetable(level, body, targetEntity);
+-        this.lineOfSightTest = otherEntity -> cache.computeIfAbsent(otherEntity, targetTest);
++    // Canvas start - recheck nearby entities when the list changes
++        final int count = livingEntities.size();
++        final Predicate<LivingEntity> targetTest = targetEntity -> Sensor.isEntityTargetable(level, body, targetEntity);
++        if (count >= 16 && count <= 4096) {
++            this.lineOfSightTest = new SightTest(count, targetTest);
++        } else {
++            final Object2BooleanOpenHashMap<LivingEntity> cache = new Object2BooleanOpenHashMap<>(count);
++            this.lineOfSightTest = otherEntity -> cache.computeIfAbsent(otherEntity, targetTest);
++        }
++    }
++
++    // We might replace this list before anything checks visibility. Allocate the map on the first lookup.
++    private static final class SightTest implements Predicate<LivingEntity> {
++        private final int capacity;
++        private final Predicate<LivingEntity> targetTest;
++        private volatile @org.jspecify.annotations.Nullable Object2BooleanOpenHashMap<LivingEntity> cache;
++
++        private SightTest(final int capacity, final Predicate<LivingEntity> targetTest) {
++            this.capacity = capacity;
++            this.targetTest = targetTest;
++        }
++
++        private synchronized Object2BooleanOpenHashMap<LivingEntity> initialize() {
++            if (this.cache == null) this.cache = new Object2BooleanOpenHashMap<>(this.capacity);
++            return this.cache;
++        }
++
++        @Override
++        public boolean test(final LivingEntity other) {
++            final Object2BooleanOpenHashMap<LivingEntity> table = this.cache;
++            return (table == null ? this.initialize() : table).computeIfAbsent(other, this.targetTest);
++        }
++    // Canvas end - recheck nearby entities when the list changes
      }
  
+     public static NearestVisibleLivingEntities empty() {
+         return EMPTY;
+     }
+ 
++    // Canvas start - recheck nearby entities when the list changes
++    private net.minecraft.world.entity.ai.sensing.NearestLivingEntitySensor.@org.jspecify.annotations.Nullable Exposure canvas$exposure;
++
++    public final void canvas$track(final net.minecraft.world.entity.ai.sensing.NearestLivingEntitySensor.Exposure exposure) {
++        this.canvas$exposure = exposure;
++    }
++
++    private boolean canvas$privateList() {
++        return this.canvas$exposure != null && this.canvas$exposure.privateList();
++    }
++
+     @VisibleForDebug
+     public List<LivingEntity> nearbyEntities() {
++        if (this.canvas$exposure != null) this.canvas$exposure.publish();
+         return this.nearbyEntities;
+     }
+ 
++    // A plugin can edit the backing array or a sublist. Check the size and every entry by identity.
++    // If the weak reference cleared, just rebuild it.
++    private java.lang.ref.@org.jspecify.annotations.Nullable WeakReference<net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.Roster> canvas$roster;
++    private net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.@org.jspecify.annotations.Nullable Roster canvas$bounds;
++
++    public final net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.@org.jspecify.annotations.Nullable Roster canvas$identity(final List<LivingEntity> source) {
++        if (this.getClass() != NearestVisibleLivingEntities.class || source != this.nearbyEntities
++                || source == null || source.getClass() != it.unimi.dsi.fastutil.objects.ObjectArrayList.class) return null;
++        final it.unimi.dsi.fastutil.objects.ObjectArrayList<LivingEntity> list = (it.unimi.dsi.fastutil.objects.ObjectArrayList<LivingEntity>)source;
++        if (list.size() < 32 || list.size() > 4096) return null;
++        if (this.canvas$privateList()) {
++            if (this.canvas$bounds == null) this.canvas$bounds = new net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.Roster(list, true);
++            return this.canvas$bounds;
++        }
++        net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.Roster roster = this.canvas$roster == null ? null : this.canvas$roster.get();
++        if (roster == null || !this.canvas$privateList() && !roster.matches(list, 0)) {
++            roster = new net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.Roster(list);
++            this.canvas$roster = new java.lang.ref.WeakReference<>(roster);
++        }
++        return roster;
++    }
++
++    public final Optional<LivingEntity> canvas$findInteractionTarget(final net.minecraft.world.entity.EntityType<?> type,
++                                                                  final LivingEntity body, final int rangeSquared) {
++        if (this.getClass() != NearestVisibleLivingEntities.class) {
++            return this.findClosest(e -> e.is(type) && e.distanceToSqr(body) <= rangeSquared);
++        }
++        if (this.nearbyEntities.isEmpty()) return Optional.empty();
++        final net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.Roster roster = type == net.minecraft.world.entity.EntityTypes.PLAYER && body != null
++            && body.getClass() == net.minecraft.world.entity.npc.villager.Villager.class ? this.canvas$identity(this.nearbyEntities) : null;
++        if (roster != null && net.minecraft.world.entity.EntityTypes.VILLAGER.builtInRegistryHolder().value()
++                == net.minecraft.world.entity.EntityTypes.VILLAGER) {
++            for (int i = roster.firstOther(); i < this.nearbyEntities.size(); ++i) {
++                final LivingEntity other = this.nearbyEntities.get(i);
++                if (other.is(type) && other.distanceToSqr(body) <= rangeSquared && this.lineOfSightTest.test(other)) {
++                    return Optional.of(other);
++                }
++                // The callback may have changed the list or the holder.
++                if (roster.lastOther(i) && (this.canvas$privateList() || roster.matches((it.unimi.dsi.fastutil.objects.ObjectArrayList<?>)this.nearbyEntities, i + 1))
++                        && net.minecraft.world.entity.EntityTypes.VILLAGER.builtInRegistryHolder().value()
++                            == net.minecraft.world.entity.EntityTypes.VILLAGER) break;
++            }
++            return Optional.empty();
++        }
++        int first = 0;
++        // Skip the villagers at the front. We know they can't match or trigger a callback here.
++        if (type == net.minecraft.world.entity.EntityTypes.PLAYER
++                && this.nearbyEntities.getClass() == it.unimi.dsi.fastutil.objects.ObjectArrayList.class
++                && net.minecraft.world.entity.EntityTypes.VILLAGER.builtInRegistryHolder().value() == net.minecraft.world.entity.EntityTypes.VILLAGER) {
++            final it.unimi.dsi.fastutil.objects.ObjectArrayList<LivingEntity> list = (it.unimi.dsi.fastutil.objects.ObjectArrayList<LivingEntity>)this.nearbyEntities;
++            final Object[] entities = list.elements();
++            final int count = list.size();
++            while (first < count) {
++                final LivingEntity entry = (LivingEntity)entities[first];
++                if (entry == null || entry.getClass() != net.minecraft.world.entity.npc.villager.Villager.class
++                        || entry.getType() != net.minecraft.world.entity.EntityTypes.VILLAGER) break;
++                ++first;
++            }
++        }
++        for (int i = first; i < this.nearbyEntities.size(); ++i) {
++            final LivingEntity other = this.nearbyEntities.get(i);
++            if (other.is(type) && other.distanceToSqr(body) <= rangeSquared && this.lineOfSightTest.test(other)) {
++                return Optional.of(other);
++            }
++        }
++        return Optional.empty();
++    }
++
++    // The baby sensor doesn't need the raw list, but a predicate can still call nearbyEntities().
++    public final List<LivingEntity> canvas$villagerBabies() {
++        final com.google.common.collect.ImmutableList.Builder<LivingEntity> babies = com.google.common.collect.ImmutableList.<LivingEntity>builder();
++        for (final LivingEntity target : this.nearbyEntities) {
++            if (target.getType() == net.minecraft.world.entity.EntityTypes.VILLAGER
++                    && target.isBaby() && this.lineOfSightTest.test(target)) {
++                babies.add(target);
++            }
++        }
++        return babies.build();
++    }
++
++    // Only skip villagers if we know the predicate can't match or call back.
++    public final Optional<LivingEntity> canvas$findOutsideVillagers(final Predicate<LivingEntity> filter,
++            final net.minecraft.world.entity.ai.behavior.SetEntityLookTarget.Outside proof) {
++        if (proof == null) return this.findClosest(filter);
++        final net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.Roster roster = this.canvas$identity(this.nearbyEntities);
++        if (roster == null || net.minecraft.world.entity.EntityTypes.VILLAGER.builtInRegistryHolder().value()
++                != net.minecraft.world.entity.EntityTypes.VILLAGER) return this.findClosest(filter);
++
++        for (int i = roster.firstOther(); i < this.nearbyEntities.size(); ++i) {
++            final LivingEntity target = this.nearbyEntities.get(i);
++            if (filter.test(target) && this.lineOfSightTest.test(target)) return Optional.of(target);
++            // The last check may have exposed or changed the list. Keep iterating if we can't rule that out.
++            if (roster.lastOther(i) && (this.canvas$privateList() || roster.matches((it.unimi.dsi.fastutil.objects.ObjectArrayList<?>)this.nearbyEntities, i + 1))
++                    && net.minecraft.world.entity.EntityTypes.VILLAGER.builtInRegistryHolder().value()
++                        == net.minecraft.world.entity.EntityTypes.VILLAGER) break;
++        }
++        return Optional.empty();
++    }
++    // Canvas end - recheck nearby entities when the list changes
++
      public Optional<LivingEntity> findClosest(final Predicate<LivingEntity> filter) {
 -        for (LivingEntity nearbyEntity : this.nearbyEntities) {
 -            if (filter.test(nearbyEntity) && this.lineOfSightTest.test(nearbyEntity)) {
