@@ -17808,10 +17808,10 @@ index 23ca30c48d47882137e11eda740855590773a8be..5a6739def9b4a20850c2614048193775
      }
  }
 diff --git a/net/minecraft/server/commands/SaveAllCommand.java b/net/minecraft/server/commands/SaveAllCommand.java
-index d72669b9c0e189d55c647a6ddecf248e18fec378..11c0500096fbbdad3906963bf54413b185b04289 100644
+index d72669b9c0e189d55c647a6ddecf248e18fec378..fa9dd6b1248f1286a3716eb0f959cbf7e88f2ac0 100644
 --- a/net/minecraft/server/commands/SaveAllCommand.java
 +++ b/net/minecraft/server/commands/SaveAllCommand.java
-@@ -25,12 +25,161 @@ public class SaveAllCommand {
+@@ -25,12 +25,168 @@ public class SaveAllCommand {
      private static int saveAll(final CommandSourceStack source, final boolean flush) throws CommandSyntaxException {
          source.sendSuccess(() -> Component.translatable("commands.save.saving"), false);
          MinecraftServer server = source.getServer();
@@ -17826,6 +17826,10 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..11c0500096fbbdad3906963bf54413b1
      }
 +    // Canvas start - region threading
 +
++    // Keep flushes ordered without waiting for disk on a tick thread.
++    private static final net.minecraft.util.thread.ConsecutiveExecutor FLUSH_QUEUE =
++        new net.minecraft.util.thread.ConsecutiveExecutor(net.minecraft.util.Util.ioPool(), "save-all flush");
++
 +    public static void saveAllAsync(
 +        final CommandSourceStack source,
 +        final MinecraftServer server,
@@ -17833,11 +17837,10 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..11c0500096fbbdad3906963bf54413b1
 +        final boolean flush
 +    ) {
 +        final io.papermc.paper.threadedregions.RegionizedServer regionizedServer = io.papermc.paper.threadedregions.RegionizedServer.getInstance();
-+        final java.util.List<net.minecraft.server.level.ServerLevel> worlds = only == null
-+            ? regionizedServer.worlds
-+            : java.util.List.of(only);
-+
 +        regionizedServer.scheduleToOrExecute(() -> {
++            final java.util.List<net.minecraft.server.level.ServerLevel> worlds = only == null
++                ? java.util.List.copyOf(regionizedServer.worlds)
++                : java.util.List.of(only);
 +
 +            // we need to autosave all global data first. we can't just save
 +            // everything though since that's dangerous and unsafe, so we use
@@ -17862,8 +17865,9 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..11c0500096fbbdad3906963bf54413b1
 +
 +            source.sendSuccess(() -> Component.literal("Saved global data"), true);
 +
-+            // regions next
-+            final java.util.concurrent.atomic.AtomicInteger count = new java.util.concurrent.atomic.AtomicInteger(0);
++            // Hold one registration until every world has been visited. Early region ticks
++            // can finish their saves while the global thread is still issuing tickets.
++            final java.util.concurrent.atomic.AtomicInteger count = new java.util.concurrent.atomic.AtomicInteger(1);
 +            final java.util.concurrent.atomic.AtomicInteger total = new java.util.concurrent.atomic.AtomicInteger(0);
 +
 +            final org.apache.commons.lang3.mutable.MutableLong lastLogTime = new org.apache.commons.lang3.mutable.MutableLong(System.nanoTime());
@@ -17871,7 +17875,8 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..11c0500096fbbdad3906963bf54413b1
 +
 +            final Runnable callback = () -> {
 +                synchronized (count) {
-+                    final double currentPercentage = (double) (total.get() - count.decrementAndGet()) / total.get();
++                    final int remaining = count.decrementAndGet();
++                    final double currentPercentage = remaining == 0 ? 1.0 : (double) (total.get() - remaining) / total.get();
 +                    final long now = System.nanoTime();
 +
 +                    if (currentPercentage < 1 && lastLogTime.longValue() + 1e+9 <= now) {
@@ -17884,7 +17889,7 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..11c0500096fbbdad3906963bf54413b1
 +                    }
 +
 +                    boolean last = false;
-+                    if (count.get() <= 0) {
++                    if (remaining == 0) {
 +
 +                        // copied from MinecraftServer#warnOnLowDiskSpace, this is run after saving is done
 +                        if (server.storageSource.checkForLowDiskSpace()) {
@@ -17900,15 +17905,15 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..11c0500096fbbdad3906963bf54413b1
 +                            true
 +                        );
 +
-+                        io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> {
++                        FLUSH_QUEUE.schedule(() -> {
 +
 +                            // for each world, try flush, if it fails, mark failure
 +                            boolean failed = false;
 +                            for (final net.minecraft.server.level.ServerLevel level : worlds) {
-+                                ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.flush(level);
 +                                try {
++                                    ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.flush(level);
 +                                    ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO.flushRegionStorages(level);
-+                                } catch (final java.io.IOException ioe) {
++                                } catch (final java.io.IOException | RuntimeException ioe) {
 +                                    net.minecraft.server.MinecraftServer.LOGGER.error(
 +                                        "Exception when flushing regions in world '{}'",
 +                                        ca.spottedleaf.moonrise.common.util.WorldUtil.getWorldName(level),
@@ -17920,10 +17925,12 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..11c0500096fbbdad3906963bf54413b1
 +
 +                            // finished now, send final response
 +                            if (failed) {
-+                                source.sendFailure(Component.literal("Failed to flush worlds, check console for details"));
++                                regionizedServer.addTask(() -> source.sendFailure(
++                                    Component.literal("Failed to flush worlds, check console for details")));
 +                            }
 +                            else {
-+                                source.sendSuccess(() -> Component.translatable("commands.save.success"), true);
++                                regionizedServer.addTask(() -> source.sendSuccess(
++                                    () -> Component.translatable("commands.save.success"), true));
 +                            }
 +                        });
 +                    }
@@ -17970,11 +17977,11 @@ index d72669b9c0e189d55c647a6ddecf248e18fec378..11c0500096fbbdad3906963bf54413b1
 +
 +            if (total.get() == 0) {
 +                source.sendSuccess(() -> Component.literal("No regions to save"), true);
-+                callback.run();
 +            }
 +            else {
 +                source.sendSuccess(() -> Component.literal("Saving " + total.get() + " regions"), true);
 +            }
++            callback.run(); // release the registration, including the zero-region case
 +        });
 +    }
 +    // Canvas end - region threading
