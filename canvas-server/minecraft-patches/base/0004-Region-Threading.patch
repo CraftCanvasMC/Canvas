@@ -34657,7 +34657,7 @@ index 1984f4ebdbb418f6eaff6989d4d32adffde9aa22..76a49f7ad585d2ad4d4f9a4a96b65dbb
          private LevelStorageAccess(final String levelId, final Path path) throws IOException {
              this.levelId = levelId;
 diff --git a/net/minecraft/world/level/storage/SavedDataStorage.java b/net/minecraft/world/level/storage/SavedDataStorage.java
-index f902698992ccf49b7b45cfe875b5bf905d68001a..b9cce0b6d557c84393801e16db0a240b0d3a17e2 100644
+index f902698992ccf49b7b45cfe875b5bf905d68001a..0672363bce1930bfadb0f0adc328b8964d18b1df 100644
 --- a/net/minecraft/world/level/storage/SavedDataStorage.java
 +++ b/net/minecraft/world/level/storage/SavedDataStorage.java
 @@ -41,7 +41,7 @@ import org.slf4j.Logger;
@@ -34738,12 +34738,11 @@ index f902698992ccf49b7b45cfe875b5bf905d68001a..b9cce0b6d557c84393801e16db0a240b
      }
  
      public CompoundTag readTagFromDisk(final Path dataFile, final DataFixTypes type, final int newVersion) throws IOException {
-@@ -144,6 +165,64 @@ public class SavedDataStorage implements AutoCloseable {
+@@ -144,6 +165,67 @@ public class SavedDataStorage implements AutoCloseable {
          return gzip;
      }
  
-+    // Folia start - region threading
-+    // Canvas start - region threading
++    // Folia & Canvas start - region threading
 +
 +    // completely change the old "saveMaps" function
 +    // by using this we can be more specific on what
@@ -34752,20 +34751,19 @@ index f902698992ccf49b7b45cfe875b5bf905d68001a..b9cce0b6d557c84393801e16db0a240b
 +    public final CompletableFuture<?> saveSpecific(final java.util.function.Supplier<List<Class<? extends SavedData>>> classTypesSupplier) {
 +        final List<Class<? extends SavedData>> classTypes = classTypesSupplier.get();
 +        if (classTypes.isEmpty()) {
-+            return CompletableFuture.completedFuture(null);
++            return this.pendingWriteFuture;
 +        }
-+    // Canvas end - region threading
-+        Map<SavedDataType<?>, CompoundTag> savedData = new HashMap<>();
-+        RegistryOps<Tag> registryOps = this.registries.createSerializationContext(NbtOps.INSTANCE);
-+        for (Map.Entry<SavedDataType<?>, Optional<SavedData>> entry : this.cache.entrySet()) {
-+            SavedDataType<?> key = entry.getKey();
-+            SavedData state = entry.getValue().orElse(null);
++
++        final Map<SavedDataType<?>, CompoundTag> savedData = new HashMap<>();
++        final RegistryOps<Tag> registryOps = this.registries.createSerializationContext(NbtOps.INSTANCE);
++        for (final Map.Entry<SavedDataType<?>, Optional<SavedData>> entry : this.cache.entrySet()) {
++            final SavedDataType<?> key = entry.getKey();
++            final SavedData state = entry.getValue().orElse(null);
 +
 +            if (state == null || !state.isDirty()) {
 +                continue;
 +            }
 +
-+            // Canvas start - region threading
 +            // check if the type passes, since we only want specific data to pass through
 +            // similar to how Folia does the saveMaps function
 +
@@ -34776,34 +34774,39 @@ index f902698992ccf49b7b45cfe875b5bf905d68001a..b9cce0b6d557c84393801e16db0a240b
 +                    break;
 +                }
 +            }
++
 +            if (!pass) {
-+            // Canvas end - region threading
 +                continue;
 +            }
 +
 +            state.setDirty(false);
-+
 +            savedData.put(key, this.encodeUnchecked(key, state, registryOps));
 +        }
 +
-+        if (savedData.isEmpty()) {
-+            return CompletableFuture.completedFuture(null);
-+        } else {
++        if (!savedData.isEmpty()) {
 +            this.pendingWriteFuture = this.pendingWriteFuture
 +                .thenCompose(
-+                    v -> CompletableFuture.allOf(
-+                        savedData.entrySet().stream().map(entry -> CompletableFuture.runAsync(() -> tryWrite(entry.getKey(), entry.getValue()), Util.DIMENSION_DATA_IO_POOL)).toArray(CompletableFuture[]::new)
++                    (_) -> CompletableFuture.allOf(
++                        savedData.entrySet().stream()
++                            .map((entry) -> CompletableFuture.runAsync(
++                                () -> tryWrite(
++                                    entry.getKey(),
++                                    entry.getValue()
++                                ), Util.DIMENSION_DATA_IO_POOL
++                            ))
++                            .toArray(CompletableFuture[]::new)
 +                    )
 +                );
-+            return this.pendingWriteFuture;
 +        }
++
++        return this.pendingWriteFuture;
 +    }
 +
-+    // Folia end - region threading
++    // Folia & Canvas end - region threading
      public CompletableFuture<?> scheduleSave() {
          if (this.closed) {
              throw new IllegalStateException("Trying to schedule save when SavedDataStorage is already closed");
-@@ -190,8 +269,9 @@ public class SavedDataStorage implements AutoCloseable {
+@@ -190,8 +272,9 @@ public class SavedDataStorage implements AutoCloseable {
          Map<SavedDataType<?>, CompoundTag> tagsToSave = new Object2ObjectArrayMap<>();
          RegistryOps<Tag> ops = this.registries.createSerializationContext(NbtOps.INSTANCE);
          this.cache.forEach((type, optional) -> optional.filter(SavedData::isDirty).ifPresent(data -> {
@@ -34814,7 +34817,7 @@ index f902698992ccf49b7b45cfe875b5bf905d68001a..b9cce0b6d557c84393801e16db0a240b
          }));
          return tagsToSave;
      }
-@@ -199,7 +279,9 @@ public class SavedDataStorage implements AutoCloseable {
+@@ -199,7 +282,9 @@ public class SavedDataStorage implements AutoCloseable {
      private <T extends SavedData> CompoundTag encodeUnchecked(final SavedDataType<T> type, final SavedData data, final RegistryOps<Tag> ops) {
          Codec<T> codec = type.codec();
          CompoundTag tag = new CompoundTag();
