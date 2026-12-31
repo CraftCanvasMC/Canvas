@@ -16,6 +16,7 @@ import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
+import it.unimi.dsi.fastutil.objects.ObjectList;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.format.Style;
@@ -364,6 +365,28 @@ public class Util {
     public static boolean isFlagEnabled(final String flag) {
         final String property = System.getProperty(flag);
         return property != null && (property.isEmpty() || Boolean.parseBoolean(property));
+    }
+
+    /**
+     * Based off of the
+     * {@link it.unimi.dsi.fastutil.objects.ObjectLists#shuffle(it.unimi.dsi.fastutil.objects.ObjectList,
+     * java.util.Random)} method but modified to work with random sources
+     *
+     * @param random
+     *     the rng source
+     * @param list
+     *     the list
+     */
+    public static <K> ObjectList<K> shuffleOL(final RandomSource random, final ObjectList<K> list) {
+        for (int i = list.size(); i-- != 0;) {
+            final int p = random.nextInt(i + 1);
+            final K t = list.get(i);
+
+            list.set(i, list.get(p));
+            list.set(p, t);
+        }
+
+        return list;
     }
 
     private static String pluralDecimal(final double value, final String unit) {
