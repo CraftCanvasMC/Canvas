@@ -3308,10 +3308,10 @@ index 0000000000000000000000000000000000000000..9ad8dfa3dba691b702575ea3330c5af6
 +import org.jspecify.annotations.NullMarked;
 diff --git a/io/canvasmc/canvas/threadedregions/ticket/SaveAllTicket.java b/io/canvasmc/canvas/threadedregions/ticket/SaveAllTicket.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..d126603fcd05375b8aa60e5171afba8af798ddcf
+index 0000000000000000000000000000000000000000..9dec632086cf0a0a71677f6dad630347c1b70ab0
 --- /dev/null
 +++ b/io/canvasmc/canvas/threadedregions/ticket/SaveAllTicket.java
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,60 @@
 +package io.canvasmc.canvas.threadedregions.ticket;
 +
 +import java.util.function.Consumer;
@@ -3352,6 +3352,23 @@ index 0000000000000000000000000000000000000000..d126603fcd05375b8aa60e5171afba8a
 +                }
 +            },
 +            this.flush || other.flush
++        );
++    }
++
++    public SaveAllTicket share(final int parts) {
++        if (parts <= 1) {
++            return this;
++        }
++
++        final java.util.concurrent.atomic.AtomicInteger remaining = new java.util.concurrent.atomic.AtomicInteger(parts);
++        return new SaveAllTicket(
++            () -> {
++                if (remaining.decrementAndGet() == 0) {
++                    this.callback.run();
++                }
++            },
++            this.exceptionPropagator,
++            this.flush
 +        );
 +    }
 +}
@@ -10841,10 +10858,10 @@ index 0000000000000000000000000000000000000000..c3fd9244f57d776ad1d2212296f7915a
 +    }
 +}
 diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/paper/threadedregions/TickRegions.java
-index 8424cf9d4617b4732d44cc460d25b04481068989..6955e8a9d114093e2ff338da2883b41babe14e29 100644
+index 8424cf9d4617b4732d44cc460d25b04481068989..c5aaa3190861ac73896ac7d9373e94513eb703af 100644
 --- a/io/papermc/paper/threadedregions/TickRegions.java
 +++ b/io/papermc/paper/threadedregions/TickRegions.java
-@@ -1,10 +1,767 @@
+@@ -1,10 +1,778 @@
  package io.papermc.paper.threadedregions;
  
 -// placeholder class for Folia
@@ -10974,8 +10991,8 @@ index 8424cf9d4617b4732d44cc460d25b04481068989..6955e8a9d114093e2ff338da2883b41b
 +        final TickRegionData data = region.getData();
 +        // post-region merge/split regioninfo update
 +        data.getRegionStats().updateFrom(data.getOrCreateRegionizedData(data.world.worldRegionData));
-     }
- 
++    }
++
 +    @Override
 +    public void onRegionDestroy(final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> region) {
 +        // nothing for now
@@ -10986,8 +11003,8 @@ index 8424cf9d4617b4732d44cc460d25b04481068989..6955e8a9d114093e2ff338da2883b41b
 +            // make the callback for the save-all command and such never actually
 +            // complete, leaving the command execution in an incomplete state
 +
-+            // if a region dies, it's probably saved, or being merged into a region
-+            // of which WILL save the combined data, or being split
++            // merges and splits move the ticket in preMerge/preSplit, so reaching here means
++            // every section of the region died and there is nothing left to save
 +
 +            ticket.callback().run();
 +        });
@@ -11014,13 +11031,24 @@ index 8424cf9d4617b4732d44cc460d25b04481068989..6955e8a9d114093e2ff338da2883b41b
 +    @Override
 +    public void preMerge(final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> from,
 +                         final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> into) {
-+
++        from.getData().canvas$tickets.consumeIfPresent(SaveAllTicket.class, into.getData().canvas$tickets::softPropagate);
 +    }
 +
 +    @Override
 +    public void preSplit(final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> from,
 +                         final java.util.List<ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData>> into) {
++        from.getData().canvas$tickets.consumeIfPresent(SaveAllTicket.class, (ticket) -> {
++            if (into.isEmpty()) {
++                ticket.callback().run();
++                return;
++            }
 +
++            // the original callback runs once, after every split region has saved
++            final SaveAllTicket shared = ticket.share(into.size());
++            for (final ThreadedRegionizer.ThreadedRegion<TickRegionData, TickRegionSectionData> region : into) {
++                region.getData().canvas$tickets.softPropagate(shared);
++            }
++        });
 +    }
 +
 +    public static final class TickRegionSectionData implements ThreadedRegionizer.ThreadedRegionSectionData {}
@@ -11488,8 +11516,8 @@ index 8424cf9d4617b4732d44cc460d25b04481068989..6955e8a9d114093e2ff338da2883b41b
 +            // task queue
 +            this.taskQueueData.mergeInto(data.taskQueueData);
 +        }
-+    }
-+
+     }
+ 
 +    public static final class ConcreteRegionTickHandle extends TickRegionScheduler.RegionScheduleHandle { // Folia - watchdog
 +
 +        public final TickRegionData region; // Folia - watchdog
