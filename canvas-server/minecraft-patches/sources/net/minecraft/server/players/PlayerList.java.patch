@@ -91,10 +91,10 @@
      public void tick() {
 +        // Canvas start - optimize playerlist tick
 +        if (io.canvasmc.canvas.GlobalConfiguration.getInstance().networking.alternativePlayerListTick) {
-+            PlayerListBucket bucket = this.canvas$infoBuckets[this.sendAllPlayerInfoIn];
++            final PlayerListBucket bucket = this.canvas$infoBuckets[this.sendAllPlayerInfoIn];
 +
 +            if (bucket != null) {
-+                bucket.tick(this.players.toArray(new ServerPlayer[0]));
++                bucket.tick(this.players);
 +            }
 +
 +            if (++this.sendAllPlayerInfoIn >= SEND_PLAYER_INFO_INTERVAL) {
@@ -106,32 +106,35 @@
          if (++this.sendAllPlayerInfoIn > 600) {
              // CraftBukkit start
              // Folia start - region threading
-@@ -829,6 +_,62 @@
+@@ -829,6 +_,83 @@
              this.sendAllPlayerInfoIn = 0;
          }
      }
 +    // Canvas start - optimize playerlist tick
 +
-+    public void canvas$pushToBuckets(ServerPlayer player) {
++    public void canvas$pushToBuckets(final ServerPlayer player) {
 +        if (!io.papermc.paper.threadedregions.RegionizedServer.isGlobalTickThread()) {
 +            io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> canvas$pushToBuckets(player));
 +            return;
 +        }
++
 +        PlayerListBucket bucket = this.canvas$infoBuckets[player.canvas$infoBucketIndex];
 +        if (bucket == null) {
 +            this.canvas$infoBuckets[player.canvas$infoBucketIndex] = new PlayerListBucket(new ServerPlayer[]{player});
 +            return;
 +        }
++
 +        this.canvas$infoBuckets[player.canvas$infoBucketIndex] = bucket = new PlayerListBucket(java.util.Arrays.copyOf(bucket.bucket(), bucket.bucket().length + 1));
 +        bucket.bucket()[bucket.bucket().length - 1] = player;
 +    }
 +
-+    public void canvas$removeFromBuckets(ServerPlayer player) {
++    public void canvas$removeFromBuckets(final ServerPlayer player) {
 +        if (!io.papermc.paper.threadedregions.RegionizedServer.isGlobalTickThread()) {
 +            io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> canvas$removeFromBuckets(player));
 +            return;
 +        }
-+        PlayerListBucket bucket = this.canvas$infoBuckets[player.canvas$infoBucketIndex];
++
++        final PlayerListBucket bucket = this.canvas$infoBuckets[player.canvas$infoBucketIndex];
 +        if (bucket != null) {
 +            if (bucket.bucket().length == 1) {
 +                if (bucket.bucket()[0] == player) {
@@ -151,17 +154,35 @@
 +    }
 +
 +    private record PlayerListBucket(ServerPlayer[] bucket) {
-+        public void tick(ServerPlayer[] allPlayers) {
-+            List<ServerPlayer> players = java.util.Arrays.asList(allPlayers);
++        public void tick(final List<ServerPlayer> players) {
 +
++            // targets that dont have visibility overrides all return the same packet,
++            // so we can reduce the amount of times we recreate this packet
++
++            ClientboundPlayerInfoUpdatePacket shared = null;
 +            for (int i = bucket.length - 1; i >= 0; i--) {
-+                ServerPlayer target = bucket[i];
-+                target.connection.send(
-+                    new ClientboundPlayerInfoUpdatePacket(
++                final ServerPlayer target = bucket[i];
++                final org.bukkit.craftbukkit.entity.CraftPlayer targetBukkit = target.getBukkitEntity();
++
++                final ClientboundPlayerInfoUpdatePacket packet;
++                if (!targetBukkit.hasVisibilityOverrides() && targetBukkit.isVisibleByDefault()) {
++                    if (shared == null) {
++                        shared = new ClientboundPlayerInfoUpdatePacket(
++                            EnumSet.of(ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LATENCY),
++                            com.google.common.collect.Collections2.filter(players, (player) -> player.getBukkitEntity().isVisibleByDefault())
++                        );
++                    }
++                    packet = shared;
++                }
++                else {
++                    // has visibility overrides, we need to make a specific packet for this player
++                    packet = new ClientboundPlayerInfoUpdatePacket(
 +                        EnumSet.of(ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LATENCY),
-+                        com.google.common.collect.Collections2.filter(players, t -> target.getBukkitEntity().canSee(t.getBukkitEntity()))
-+                    )
-+                );
++                        com.google.common.collect.Collections2.filter(players, (player) -> targetBukkit.canSee(player.getBukkitEntity()))
++                    );
++                }
++
++                target.connection.send(packet);
 +            }
 +        }
 +    }
