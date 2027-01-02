@@ -1,0 +1,441 @@
+--- a/net/minecraft/world/entity/ai/behavior/declarative/BehaviorBuilder.java
++++ b/net/minecraft/world/entity/ai/behavior/declarative/BehaviorBuilder.java
+@@ -35,13 +_,92 @@
+         return new BehaviorBuilder.Instance<>();
+     }
+ 
++    // Canvas start - reuse stateless behavior builders
++    // Keep the original OneShot. Skip it only when we already know it can't start.
++    private record Timed<E extends LivingEntity>(
++            net.minecraft.world.entity.ai.behavior.AcquirePoi.Window window,
++            TriggerWithResult<E, Trigger<E>> work) implements TriggerWithResult<E, Trigger<E>> {
++        @Override
++        public void premise(final Premise facts) {
++            this.work.premise(facts);
++        }
++
++        @Override
++        public @Nullable Trigger<E> tryTrigger(final ServerLevel level, final E body, final long timestamp) {
++            if (this.window.pending(level, body)) return null;
++            return this.work.tryTrigger(level, body, timestamp);
++        }
++
++        @Override
++        public Set<MemoryModuleType<?>> memories() {
++            return this.work.memories();
++        }
++
++        @Override
++        public String debugString() {
++            return this.work.debugString();
++        }
++    }
++
++    public static <E extends LivingEntity> OneShot<E> canvas$timed(
++            final net.minecraft.world.entity.ai.behavior.AcquirePoi.@Nullable Window window,
++            final Function<Instance<E>, ? extends App<Mu<E>, Trigger<E>>> builder) {
++        if (window == null) return create(builder);
++        return create(i -> new BehaviorBuilder<>(new Timed<>(window, get(builder.apply(i)))));
++    }
++
+     public static <E extends LivingEntity> OneShot<E> create(
+         final Function<BehaviorBuilder.Instance<E>, ? extends App<BehaviorBuilder.Mu<E>, Trigger<E>>> builder
+     ) {
+         final BehaviorBuilder.TriggerWithResult<E, Trigger<E>> resolvedBuilder = get((App<BehaviorBuilder.Mu<E>, Trigger<E>>)builder.apply(instance()));
++        return canvas$issue(resolvedBuilder);
++    }
++
++    // Only share stateless builders. Capturing a brain or a control here would share it across mobs.
++    // Two threads can build this at once. Either result works since each mob gets its own controls.
++    public static <E extends LivingEntity> Supplier<OneShot<E>> canvas$recipe(
++            final Function<BehaviorBuilder.Instance<E>, ? extends App<BehaviorBuilder.Mu<E>, Trigger<E>>> builder) {
++        return new Recipe<>(builder);
++    }
++
++    private static final class Recipe<E extends LivingEntity> implements Supplier<OneShot<E>> {
++        private final Function<BehaviorBuilder.Instance<E>, ? extends App<BehaviorBuilder.Mu<E>, Trigger<E>>> builder;
++        private volatile @Nullable TriggerWithResult<E, Trigger<E>> compiled;
++
++        private Recipe(final Function<BehaviorBuilder.Instance<E>, ? extends App<BehaviorBuilder.Mu<E>, Trigger<E>>> builder) {
++            this.builder = builder;
++        }
++
++        @Override
++        public OneShot<E> get() {
++            TriggerWithResult<E, Trigger<E>> expression = this.compiled;
++            if (expression == null) {
++                expression = BehaviorBuilder.get(this.builder.apply(instance()));
++                this.compiled = expression;
++            }
++            return canvas$issue(expression);
++        }
++    }
++
++    private static <E extends LivingEntity> OneShot<E> canvas$issue(final TriggerWithResult<E, Trigger<E>> resolvedBuilder) {
+         return new OneShot<E>() {
++            private final long checked;
++            private final long expected;
++
++            {
++                final Premise facts = new Premise();
++                facts.read(resolvedBuilder);
++                this.checked = facts.checked;
++                this.expected = facts.expected;
++            }
++
+             @Override
+             public boolean trigger(final ServerLevel level, final E body, final long timestamp) {
++                if (checked != 0L && body != null && body.getClass() == net.minecraft.world.entity.npc.villager.Villager.class) {
++                    final Brain<?> brain = body.getBrain();
++                    if (brain != null && brain.getClass() == Brain.class && brain.canvas$disproves(checked, expected)) return false;
++                }
++    // Canvas end - reuse stateless behavior builders
+                 Trigger<E> trigger = resolvedBuilder.tryTrigger(level, body, timestamp);
+                 return trigger != null && trigger.trigger(level, body, timestamp);
+             }
+@@ -116,9 +_,14 @@
+     }
+ 
+     private static final class Constant<E extends LivingEntity, A> extends BehaviorBuilder<E, A> {
++        // Canvas start - reuse stateless behavior builders
++        // Reuse the default formatter. Custom suppliers still run lazily.
++        private static final Supplier<String> DEFAULT_FORMAT = () -> "";
++
+         private Constant(final A a) {
+-            this(a, () -> "C[" + a + "]");
++            this(a, DEFAULT_FORMAT);
+         }
++        // Canvas end - reuse stateless behavior builders
+ 
+         private Constant(final A a, final Supplier<String> debugString) {
+             super(new BehaviorBuilder.TriggerWithResult<E, A>() {
+@@ -134,7 +_,7 @@
+ 
+                 @Override
+                 public String debugString() {
+-                    return debugString.get();
++                    return debugString == DEFAULT_FORMAT ? "C[" + a + "]" : debugString.get(); // Canvas - reuse stateless behavior builders
+                 }
+ 
+                 @Override
+@@ -143,9 +_,56 @@
+                 }
+             });
+         }
++    }
++
++    // Canvas start - reuse stateless behavior builders
++    // Read the arguments in order and stop at the first null.
++    // We're calling this immediately, so we don't need a separate object to hold the arguments.
++    private record Terminal<E extends LivingEntity>(Trigger<E> action, BehaviorBuilder<E, ?>[] operands)
++            implements TriggerWithResult<E, Trigger<E>> {
++        @Override
++        public Trigger<E> tryTrigger(final ServerLevel level, final E body, final long timestamp) {
++            return this.action;
++        }
++
++        @Override
++        public void premise(final Premise facts) {
++            for (final BehaviorBuilder<E, ?> input : this.operands) facts.read(input.trigger);
++            facts.left = 0;
++        }
++
++        @Override
++        public Set<MemoryModuleType<?>> memories() {
++            final Set<MemoryModuleType<?>> result = new HashSet<>();
++            for (final BehaviorBuilder<E, ?> input : this.operands) result.addAll(input.trigger.memories());
++            return result;
++        }
++
++        @Override
++        public String debugString() {
++            final StringBuilder out = new StringBuilder("C[").append(this.action).append(']');
++            for (final BehaviorBuilder<E, ?> input : this.operands) out.append(" * ").append(input.trigger.debugString());
++            return out.toString();
++        }
++
++        @Override
++        public String toString() {
++            return this.debugString();
++        }
++    }
++
++    public final @Nullable M canvas$resolve(final ServerLevel level, final E body, final long timestamp) {
++        return this.trigger.tryTrigger(level, body, timestamp);
+     }
+ 
+     public static final class Instance<E extends LivingEntity> implements Applicative<BehaviorBuilder.Mu<E>, BehaviorBuilder.Instance.Mu<E>> {
++        @SafeVarargs
++        public final BehaviorBuilder<E, Trigger<E>> canvas$terminal(
++                final Trigger<E> action, final BehaviorBuilder<E, ?>... operands) {
++            return new BehaviorBuilder<>(new Terminal<>(action, operands.clone()));
++        }
++    // Canvas end - reuse stateless behavior builders
++
+         public <Value> Optional<Value> tryGet(final MemoryAccessor<OptionalBox.Mu, Value> box) {
+             return OptionalBox.unbox(box.value());
+         }
+@@ -156,6 +_,19 @@
+ 
+         public <Value> BehaviorBuilder<E, MemoryAccessor<OptionalBox.Mu, Value>> registered(final MemoryModuleType<Value> memory) {
+             return new BehaviorBuilder.PureMemory<>(new MemoryCondition.Registered<>(memory));
++        // Canvas start - reuse stateless behavior builders
++        }
++
++        public BehaviorBuilder<E, MemoryAccessor<OptionalBox.Mu, java.util.List<LivingEntity>>> canvas$doorNeighbors(
++                final net.minecraft.world.entity.ai.behavior.InteractWithDoor.DoorRead key) {
++            return new BehaviorBuilder<>(PureMemory.makeReader(new MemoryCondition.Registered<>(MemoryModuleType.NEAREST_LIVING_ENTITIES), key));
++        }
++
++        public BehaviorBuilder<E, MemoryAccessor<IdF.Mu, java.util.List<LivingEntity>>> canvas$nearby(
++                final net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.ReadKey key) {
++            // Don't share this reader with normal memory lookups.
++            return new BehaviorBuilder<>(PureMemory.makeReader(new MemoryCondition.Present<>(MemoryModuleType.NEAREST_LIVING_ENTITIES), key));
++        // Canvas end - reuse stateless behavior builders
+         }
+ 
+         public <Value> BehaviorBuilder<E, MemoryAccessor<IdF.Mu, Value>> present(final MemoryModuleType<Value> memory) {
+@@ -185,6 +_,14 @@
+                 final BehaviorBuilder.TriggerWithResult<E, A> aTrigger = BehaviorBuilder.get(a);
+                 final BehaviorBuilder.TriggerWithResult<E, Function<A, R>> fTrigger = BehaviorBuilder.get(function);
+                 return BehaviorBuilder.create(new BehaviorBuilder.TriggerWithResult<E, R>() {
++                    // Canvas start - reuse stateless behavior builders
++                    @Override
++                    public void premise(final Premise facts) {
++                        facts.read(aTrigger);
++                        facts.left = 0;
++                    }
++                    // Canvas end - reuse stateless behavior builders
++
+                     @Override
+                     public R tryTrigger(final ServerLevel level, final E body, final long timestamp) {
+                         A ra = (A)aTrigger.tryTrigger(level, body, timestamp);
+@@ -222,6 +_,14 @@
+             final BehaviorBuilder.TriggerWithResult<E, T> tTrigger = BehaviorBuilder.get(ts);
+             return BehaviorBuilder.create(new BehaviorBuilder.TriggerWithResult<E, R>() {
+                 @Override
++                // Canvas start - reuse stateless behavior builders
++                public void premise(final Premise facts) {
++                    facts.read(tTrigger);
++                    facts.left = 0;
++                }
++
++                @Override
++                // Canvas end - reuse stateless behavior builders
+                 public R tryTrigger(final ServerLevel level, final E body, final long timestamp) {
+                     T t = tTrigger.tryTrigger(level, body, timestamp);
+                     return (R)(t == null ? null : func.apply(t));
+@@ -252,6 +_,15 @@
+             final BehaviorBuilder.TriggerWithResult<E, B> bTrigger = BehaviorBuilder.get(b);
+             final BehaviorBuilder.TriggerWithResult<E, BiFunction<A, B, R>> fTrigger = BehaviorBuilder.get(func);
+             return BehaviorBuilder.create(new BehaviorBuilder.TriggerWithResult<E, R>() {
++                // Canvas start - reuse stateless behavior builders
++                @Override
++                public void premise(final Premise facts) {
++                    facts.read(aTrigger);
++                    facts.read(bTrigger);
++                    facts.left = 0;
++                }
++                // Canvas end - reuse stateless behavior builders
++
+                 @Override
+                 public R tryTrigger(final ServerLevel level, final E body, final long timestamp) {
+                     A ra = aTrigger.tryTrigger(level, body, timestamp);
+@@ -301,6 +_,16 @@
+             final BehaviorBuilder.TriggerWithResult<E, T3> t3Trigger = BehaviorBuilder.get(t3);
+             final BehaviorBuilder.TriggerWithResult<E, Function3<T1, T2, T3, R>> fTrigger = BehaviorBuilder.get(func);
+             return BehaviorBuilder.create(new BehaviorBuilder.TriggerWithResult<E, R>() {
++                // Canvas start - reuse stateless behavior builders
++                @Override
++                public void premise(final Premise facts) {
++                    facts.read(t1Trigger);
++                    facts.read(t2Trigger);
++                    facts.read(t3Trigger);
++                    facts.left = 0;
++                }
++                // Canvas end - reuse stateless behavior builders
++
+                 @Override
+                 public R tryTrigger(final ServerLevel level, final E body, final long timestamp) {
+                     T1 r1 = t1Trigger.tryTrigger(level, body, timestamp);
+@@ -359,6 +_,17 @@
+             final BehaviorBuilder.TriggerWithResult<E, Function4<T1, T2, T3, T4, R>> fTrigger = BehaviorBuilder.get(func);
+             return BehaviorBuilder.create(
+                 new BehaviorBuilder.TriggerWithResult<E, R>() {
++                    // Canvas start - reuse stateless behavior builders
++                    @Override
++                    public void premise(final Premise facts) {
++                        facts.read(t1Trigger);
++                        facts.read(t2Trigger);
++                        facts.read(t3Trigger);
++                        facts.read(t4Trigger);
++                        facts.left = 0;
++                    }
++                    // Canvas end - reuse stateless behavior builders
++
+                     @Override
+                     public R tryTrigger(final ServerLevel level, final E body, final long timestamp) {
+                         T1 r1 = t1Trigger.tryTrigger(level, body, timestamp);
+@@ -425,34 +_,139 @@
+     }
+ 
+     private static final class PureMemory<E extends LivingEntity, F extends K1, Value> extends BehaviorBuilder<E, MemoryAccessor<F, Value>> {
++        // Canvas start - reuse stateless behavior builders
++        // Share readers for built-in keys only. Each call gets its own accessor and current value.
++        private static final java.util.concurrent.ConcurrentMap<MemoryCondition<?, ?>, TriggerWithResult<?, ?>> READERS =
++                new java.util.concurrent.ConcurrentHashMap<>();
++
+         private PureMemory(final MemoryCondition<F, Value> condition) {
+-            super(new BehaviorBuilder.TriggerWithResult<E, MemoryAccessor<F, Value>>() {
+-                @Override
+-                public @Nullable MemoryAccessor<F, Value> tryTrigger(final ServerLevel level, final E body, final long timestamp) {
+-                    Brain<?> brain = body.getBrain();
+-                    Optional<Value> value = brain.getMemoryInternal(condition.memory());
+-                    return value == null ? null : condition.createAccessor(brain, value);
+-                }
+-
+-                @Override
+-                public Set<MemoryModuleType<?>> memories() {
+-                    return Set.of(condition.memory());
+-                }
+-
+-                @Override
+-                public String debugString() {
+-                    return "M[" + condition + "]";
+-                }
+-
+-                @Override
+-                public String toString() {
+-                    return this.debugString();
+-                }
+-            });
++            super(reader(condition));
++        }
++
++        @SuppressWarnings("unchecked")
++        private static <E extends LivingEntity, F extends K1, Value> TriggerWithResult<E, MemoryAccessor<F, Value>> reader(
++                final MemoryCondition<F, Value> condition) {
++            final MemoryModuleType<Value> type = condition.memory();
++            if (type != null && type.getClass() == MemoryModuleType.class) {
++                final net.minecraft.core.DefaultedRegistry<MemoryModuleType<?>> registry = net.minecraft.core.registries.BuiltInRegistries.MEMORY_MODULE_TYPE;
++                if (registry != null && registry.byId(registry.getId(type)) == type) {
++                    return (TriggerWithResult<E, MemoryAccessor<F, Value>>) READERS.computeIfAbsent(condition, key -> makeReader(condition));
++                }
++            }
++            return makeReader(condition);
++        }
++
++        private static <E extends LivingEntity, F extends K1, Value> TriggerWithResult<E, MemoryAccessor<F, Value>> makeReader(
++                final MemoryCondition<F, Value> condition) {
++            return new TriggerWithResult<E, MemoryAccessor<F, Value>>() {
++                @Override
++                public void premise(final Premise facts) {
++                    facts.remember(condition);
++                }
++
++                @Override
++                public @Nullable MemoryAccessor<F, Value> tryTrigger(final ServerLevel level, final E body, final long timestamp) {
++                    Brain<?> brain = body.getBrain();
++                    if (brain.getClass() == Brain.class) return brain.canvas$read(condition);
++        // Canvas end - reuse stateless behavior builders
++                    Optional<Value> value = brain.getMemoryInternal(condition.memory());
++                    return value == null ? null : condition.createAccessor(brain, value);
++                }
++
++                @Override
++                public Set<MemoryModuleType<?>> memories() {
++                    return Set.of(condition.memory());
++                }
++
++                @Override
++                public String debugString() {
++                    return "M[" + condition + "]";
++                }
++
++                @Override
++                public String toString() {
++                    return this.debugString();
++                }
++    // Canvas start - reuse stateless behavior builders
++            };
++        }
++
++        private static <E extends LivingEntity, F extends K1, Value> TriggerWithResult<E, MemoryAccessor<F, Value>> makeReader(
++                final MemoryCondition<F, Value> condition, final net.minecraft.world.entity.ai.behavior.PoiCompetitorScan.@Nullable ReadKey key) {
++            return new TriggerWithResult<E, MemoryAccessor<F, Value>>() {
++                @Override
++                public void premise(final Premise facts) {
++                    facts.remember(condition);
++                }
++
++                @Override
++                public @Nullable MemoryAccessor<F, Value> tryTrigger(final ServerLevel level, final E body, final long timestamp) {
++                    Brain<?> brain = body.getBrain();
++                    if (brain.getClass() == Brain.class) return brain.canvas$read(condition, key);
++                    Optional<Value> value = brain.getMemoryInternal(condition.memory());
++                    return value == null ? null : condition.createAccessor(brain, value);
++                }
++
++                @Override
++                public Set<MemoryModuleType<?>> memories() {
++                    return Set.of(condition.memory());
++                }
++
++                @Override
++                public String debugString() {
++                    return "M[" + condition + "]";
++                }
++
++                @Override
++                public String toString() {
++                    return this.debugString();
++                }
++            };
++        }
++    }
++
++    // Only check memories up to the first possible callback. After that the values might change.
++    // If the checks pass, run the original code so it still creates fresh accessors.
++    private static final class Premise {
++        long checked;
++        long expected;
++        int left = 8;
++
++        void read(final TriggerWithResult<?, ?> input) {
++            if (input == null) {
++                this.left = 0;
++            } else if (this.left > 0) {
++                --this.left;
++                input.premise(this);
++            }
++        }
++
++        void remember(final MemoryCondition<?, ?> condition) {
++            final boolean present = condition instanceof MemoryCondition.Present<?>;
++            if (!present && !(condition instanceof MemoryCondition.Absent<?>) && !(condition instanceof MemoryCondition.Registered<?>)) {
++                this.left = 0;
++                return;
++            }
++            final MemoryModuleType<?> type = condition.memory();
++            if (type == null || type.canvas$builtinSlot < 0 || type.canvas$builtinSlot >= MemoryModuleType.CANVAS_BUILTIN_SLOTS) {
++                this.left = 0;
++                return;
++            }
++            if (condition instanceof MemoryCondition.Registered<?>) return;
++            final long bit = 1L << type.canvas$builtinSlot;
++            if ((this.checked & bit) == 0L) {
++                this.checked |= bit;
++                if (present) this.expected |= bit;
++            }
+         }
+     }
+ 
+     private interface TriggerWithResult<E extends LivingEntity, R> {
++        default void premise(final Premise facts) {
++            facts.left = 0;
++        }
++    // Canvas end - reuse stateless behavior builders
++
+         @Nullable R tryTrigger(final ServerLevel level, final E body, final long timestamp);
+ 
+         Set<MemoryModuleType<?>> memories();

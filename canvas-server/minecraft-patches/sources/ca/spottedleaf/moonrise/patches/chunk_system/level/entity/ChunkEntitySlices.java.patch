@@ -1,5 +1,40 @@
 --- a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java
 +++ b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java
+@@ -38,6 +_,34 @@
+ import java.util.function.Predicate;
+ 
+ public final class ChunkEntitySlices {
++    // Canvas start - keep villager section scans in order
++    public static final class LivingObservers {
++        private LivingObservers() {}
++
++        private static boolean current(final ChunkEntitySlices slices) {
++            // Check the owner's existing entry here. We don't want to load a chunk for this.
++            if (slices.world == null || slices.world.getClass() != net.minecraft.server.level.ServerLevel.class) return false;
++            final EntityLookup lookup = slices.world.moonrise$getEntityLookup();
++            return lookup instanceof ca.spottedleaf.moonrise.patches.chunk_system.level.entity.server.ServerEntityLookup
++                && lookup.getChunk(slices.chunkX, slices.chunkZ) == slices;
++        }
++
++        private static void revoke(final EntityCollectionBySection collection) {
++            if (collection == null) return;
++            for (final BasicEntityList<Entity> list : collection.entitiesBySection) {
++                if (list == null) continue;
++                // Invalidate the section directly. The entities may already be moving to another region.
++                final LivingSection living = list.living;
++                if (living != null) living.invalidate();
++            }
++        }
++
++        static void unlinked(final ChunkEntitySlices slices) {
++            revoke(slices.allEntities);
++            revoke(slices.entitiesByClass.get(net.minecraft.world.entity.LivingEntity.class));
++        }
++    }
++    // Canvas end - keep villager section scans in order
+ 
+     private static final Logger LOGGER = LogUtils.getLogger();
+ 
 @@ -198,6 +_,12 @@
          return this.entities.size() != 0;
      }
@@ -13,3 +48,193 @@
      public List<Entity> getAllEntities() {
          final int len = this.entities.size();
          if (len == 0) {
+@@ -398,12 +_,151 @@
+         }
+     }
+ 
++    // Canvas start - keep villager section scans in order
++    // This only works if every entity here is a live vanilla villager.
++    // Keep the boxes and a weak reference to the region so we don't keep it loaded.
++    public static final class LivingSection {
++        private final java.lang.ref.WeakReference<Object> owner;
++        private final Object life;
++        private volatile AABB[] boxes;
++        private final double left, right, bottom, top, near, far;
++
++        private LivingSection(final Object owner, final Object life, final AABB[] boxes) {
++            this.owner = new java.lang.ref.WeakReference<>(owner);
++            this.life = life;
++            this.boxes = boxes;
++            double x0 = Double.NEGATIVE_INFINITY, x1 = Double.POSITIVE_INFINITY;
++            double y0 = Double.NEGATIVE_INFINITY, y1 = Double.POSITIVE_INFINITY;
++            double z0 = Double.NEGATIVE_INFINITY, z1 = Double.POSITIVE_INFINITY;
++            for (final AABB box : boxes) {
++                x0 = Math.max(x0, box.minX);
++                x1 = Math.min(x1, box.maxX);
++                y0 = Math.max(y0, box.minY);
++                y1 = Math.min(y1, box.maxY);
++                z0 = Math.max(z0, box.minZ);
++                z1 = Math.min(z1, box.maxZ);
++            }
++            this.left = x0;
++            this.right = x1;
++            this.bottom = y0;
++            this.top = y1;
++            this.near = z0;
++            this.far = z1;
++        }
++
++        public void invalidate() {
++            this.boxes = null;
++        }
++
++        // Moving can change the sort order even if the bounding box didn't change.
++        private volatile Object orderStamp;
++
++        public void positionChanged() {
++            if (this.orderStamp != null) this.orderStamp = null;
++        }
++
++        public Object currentStamp() {
++            final Object region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
++            if (region == null || !this.valid(region, net.minecraft.network.syncher.SynchedEntityData.DataItem.canvas$lifeVersion())) return null;
++            Object stamp = this.orderStamp;
++            if (stamp == null) this.orderStamp = stamp = new Object();
++            return stamp;
++        }
++
++        private boolean valid(final Object owner, final Object life) {
++            return this.boxes != null && this.life == life && this.owner.refersTo(owner);
++        }
++
++        private static void copy(final it.unimi.dsi.fastutil.objects.ObjectArrayList<Entity> into,
++                                 final Entity[] storage, final int offset, final int end) {
++            if (offset == end) return;
++            final Object[] array = into.elements();
++            if (array.length - into.size() >= end - offset) {
++                into.addElements(into.size(), storage, offset, end - offset);
++            } else {
++                // Plugins can see the backing array, so grow it the same way.
++                for (int i = offset; i < end; ++i) into.add(storage[i]);
++            }
++        }
++
++        private boolean append(final Entity[] storage, final int len, final AABB query,
++                               final it.unimi.dsi.fastutil.objects.ObjectArrayList<Entity> into, final Entity self) {
++            final AABB[] boxes = this.boxes;
++            if (boxes == null || boxes.length != len) return false;
++            if (this.left < query.maxX && this.right > query.minX && this.near < query.maxZ && this.far > query.minZ
++                    && this.bottom < query.maxY && this.top > query.minY) {
++                // If the tightest bounds pass, every box intersects.
++                int start = 0;
++                for (int i = 0; i < len; ++i) {
++                    if (storage[i] == self) {
++                        copy(into, storage, start, i);
++                        start = i + 1;
++                    }
++                }
++                copy(into, storage, start, len);
++            } else {
++                for (int i = 0; i < len; ++i) {
++                    if (storage[i] != self && boxes[i].intersects(query)) into.add(storage[i]);
++                }
++            }
++            return true;
++        }
++    }
++    // Canvas end - keep villager section scans in order
++
+     private static final class BasicEntityList<E extends Entity> {
+ 
+         private static final Entity[] EMPTY = new Entity[0];
+         private static final int DEFAULT_CAPACITY = 4;
+ 
+         private E[] storage;
++    // Canvas start - invalidate villager scans
++        private LivingSection living;
++        private boolean mixed;
++
++        private boolean appendLiving(final Entity[] storage, final int len, final AABB box,
++                                     final it.unimi.dsi.fastutil.objects.ObjectArrayList<Entity> into,
++                                     final net.minecraft.world.entity.ai.sensing.NearestLivingEntitySensor.NearbyVillagerTest test,
++                                     final Object owner, final ChunkEntitySlices slices) {
++            final Object life = net.minecraft.network.syncher.SynchedEntityData.DataItem.canvas$lifeVersion();
++            LivingSection proof = this.living;
++            if (proof == null || !proof.valid(owner, life)) {
++                if (!LivingObservers.current(slices)) return false;
++                for (int i = 0; i < len; ++i) {
++                    if (storage[i] == null || storage[i].getClass() != net.minecraft.world.entity.npc.villager.Villager.class) {
++                        this.mixed = true;
++                        return false;
++                    }
++                }
++                final AABB[] boxes = new AABB[len];
++                for (int i = 0; i < len; ++i) {
++                    final net.minecraft.world.entity.npc.villager.Villager villager = (net.minecraft.world.entity.npc.villager.Villager)storage[i];
++                    if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(villager)
++                            || !villager.canvas$watchLivingVillager()) return false;
++                    final AABB bounds = villager.getBoundingBox();
++                    if (bounds == null || bounds.getClass() != AABB.class) return false;
++                    boxes[i] = bounds;
++                }
++                proof = new LivingSection(owner, life, boxes);
++                for (int i = 0; i < len; ++i) {
++                    ((net.minecraft.world.entity.npc.villager.Villager)storage[i]).canvas$watchLivingSection(proof);
++                }
++                this.living = proof;
++            }
++            final int start = into.size();
++            if (!proof.append(storage, len, box, into, test.body)) return false;
++            if (into.size() != start) test.record(proof, start, into.size());
++            return true;
++        }
++
++        private void invalidateLiving() {
++            this.mixed = false;
++            if (this.living != null) {
++                this.living.invalidate();
++                this.living = null;
++            }
++        }
++    // Canvas end - invalidate villager scans
+         private int size;
+ 
+         public BasicEntityList() {
+@@ -431,6 +_,7 @@
+         }
+ 
+         public void add(final E entity) {
++            this.invalidateLiving(); // Canvas - invalidate villager scans
+             final int idx = this.size++;
+             if (idx >= this.storage.length) {
+                 this.resize();
+@@ -458,6 +_,7 @@
+                 return false;
+             }
+ 
++            this.invalidateLiving(); // Canvas - invalidate villager scans
+             final int size = --this.size;
+             final E[] storage = this.storage;
+             if (idx != size) {
+@@ -540,7 +_,20 @@
+ 
+                 final Entity[] storage = list.storage;
+ 
+-                for (int i = 0, len = Math.min(storage.length, list.size()); i < len; ++i) {
++                // Canvas start - keep villager section scans in order
++                final int len = Math.min(storage.length, list.size());
++                if (len >= 24 && !list.mixed && except == null && box.getClass() == AABB.class
++                        && (Object)predicate instanceof net.minecraft.world.entity.ai.sensing.NearestLivingEntitySensor.NearbyVillagerTest test
++                        && into.getClass() == it.unimi.dsi.fastutil.objects.ObjectArrayList.class
++                        && this.slices.entitiesByClass.get(net.minecraft.world.entity.LivingEntity.class) == this
++                        && ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(
++                            this.slices.world, this.slices.chunkX, this.slices.chunkZ)) {
++                    final Object owner = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegion();
++                    if (owner != null && list.appendLiving(storage, len, box,
++                            (it.unimi.dsi.fastutil.objects.ObjectArrayList<Entity>)into, test, owner, this.slices)) continue;
++                }
++                // Canvas end - keep villager section scans in order
++                for (int i = 0; i < len; ++i) {
+                     final Entity entity = storage[i];
+ 
+                     if (entity == null || entity == except || !entity.getBoundingBox().intersects(box)) {
